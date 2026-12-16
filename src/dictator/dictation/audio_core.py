@@ -346,9 +346,11 @@ class ClipRecorder:
     def cancel(self, id: int) -> None:
         self._active.pop(id, None)
 
-    def samples(self, id: int) -> np.ndarray:
+    def samples(self, id: int, last: int | None = None) -> np.ndarray:
+        """The clip's samples so far (only the newest `last` of them when given: a live preview needs the end)."""
         a = self._active.get(id)
-        return a.array() if a else np.zeros(0, dtype=np.float32)
+        x = a.array() if a else np.zeros(0, dtype=np.float32)
+        return x if last is None else x[-last:]
 
     def finish(self, id: int, released_at: int, through: int, deadline: int) -> ClipEvent | None:
         a = self._active.get(id)

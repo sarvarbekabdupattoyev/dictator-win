@@ -1,0 +1,624 @@
+{
+  "note": "Shared vectors for the microphone logic (docs/NATIVE_HELPER.md, T05). `expect` is computed by the Python implementation (dictation/audio_core.py): `UPDATE_AUDIO_CASES=1 pytest tests/native/test_native_audio_cases.py` rewrites it. native/dictator-native/tests/audio_cases.rs replays the same cases against the Rust port. Signals are lists of parts: [\"tone\", amplitude, count] (220 Hz at 16 kHz), [\"zeros\", n], [\"full\", n, value], [\"noise\", seconds, level, seed].",
+  "levels": [
+    {
+      "name": "silence",
+      "signal": [
+        [
+          "zeros",
+          16000
+        ]
+      ]
+    },
+    {
+      "name": "quiet tone in silence",
+      "signal": [
+        [
+          "zeros",
+          8000
+        ],
+        [
+          "tone",
+          0.01,
+          1600
+        ],
+        [
+          "zeros",
+          6400
+        ]
+      ]
+    },
+    {
+      "name": "loud tone",
+      "signal": [
+        [
+          "tone",
+          0.1,
+          16000
+        ]
+      ]
+    },
+    {
+      "name": "dc offset",
+      "signal": [
+        [
+          "full",
+          16000,
+          0.2
+        ]
+      ]
+    },
+    {
+      "name": "room noise",
+      "signal": [
+        [
+          "noise",
+          4,
+          0.01,
+          2
+        ]
+      ]
+    },
+    {
+      "name": "speech over a floor",
+      "signal": [
+        [
+          "noise",
+          1,
+          0.003,
+          3
+        ],
+        [
+          "tone",
+          0.05,
+          24000
+        ],
+        [
+          "noise",
+          1,
+          0.003,
+          4
+        ]
+      ]
+    },
+    {
+      "name": "a click",
+      "signal": [
+        [
+          "noise",
+          1.5,
+          0.002,
+          5
+        ],
+        [
+          "tone",
+          0.2,
+          1600
+        ],
+        [
+          "noise",
+          1.5,
+          0.002,
+          6
+        ]
+      ]
+    },
+    {
+      "name": "odd length",
+      "signal": [
+        [
+          "tone",
+          0.3,
+          1237
+        ]
+      ]
+    }
+  ],
+  "clips": [
+    {
+      "name": "pre-roll, tail and release",
+      "ops": [
+        [
+          "ingest",
+          [
+            [
+              "full",
+              16000,
+              0.1
+            ]
+          ],
+          1000
+        ],
+        [
+          "begin",
+          1,
+          1450
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              8000,
+              0.1
+            ]
+          ],
+          2000
+        ],
+        [
+          "finish",
+          1,
+          2500,
+          2700,
+          2800
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              4800,
+              0.2
+            ]
+          ],
+          2500
+        ]
+      ]
+    },
+    {
+      "name": "gaps are filled, a long gap fails the clip",
+      "ops": [
+        [
+          "ingest",
+          [
+            [
+              "full",
+              1600,
+              0.5
+            ]
+          ],
+          1000
+        ],
+        [
+          "begin",
+          7,
+          1000
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              160,
+              0.5
+            ]
+          ],
+          1350
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              160,
+              0.5
+            ]
+          ],
+          3260
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              160,
+              0.5
+            ]
+          ],
+          5271
+        ]
+      ]
+    },
+    {
+      "name": "a tail that never arrives expires",
+      "ops": [
+        [
+          "ingest",
+          [
+            [
+              "full",
+              1600,
+              0.1
+            ]
+          ],
+          1000
+        ],
+        [
+          "begin",
+          2,
+          1000
+        ],
+        [
+          "finish",
+          2,
+          1100,
+          1300,
+          1400
+        ],
+        [
+          "expire",
+          1399
+        ],
+        [
+          "expire",
+          1400
+        ]
+      ]
+    },
+    {
+      "name": "a cold clip starts at the first buffer",
+      "ops": [
+        [
+          "begin",
+          1,
+          4550
+        ],
+        [
+          "ingest",
+          [
+            [
+              "full",
+              160,
+              0.3
+            ]
+          ],
+          5000
+        ],
+        [
+          "finish",
+          1,
+          5005,
+          5010,
+          5110
+        ]
+      ]
+    },
+    {
+      "name": "overlapping blocks are not written twice",
+      "ops": [
+        [
+          "ingest",
+          [
+            [
+              "tone",
+              0.2,
+              3200
+            ]
+          ],
+          1000
+        ],
+        [
+          "begin",
+          3,
+          1000
+        ],
+        [
+          "ingest",
+          [
+            [
+              "tone",
+              0.2,
+              1600
+            ]
+          ],
+          1150
+        ],
+        [
+          "ingest",
+          [
+            [
+              "tone",
+              0.2,
+              1600
+            ]
+          ],
+          1400
+        ],
+        [
+          "finish",
+          3,
+          1500,
+          1560,
+          1700
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "levels": {
+      "silence": {
+        "samples": 16000,
+        "loudest_dbfs": -120.0,
+        "voiced_seconds": 0.0,
+        "blocks": 100,
+        "first_block": [
+          0.0,
+          0.0
+        ],
+        "last_block": [
+          0.0,
+          0.0
+        ],
+        "meter": [
+          0.0,
+          0.0
+        ],
+        "wav_sha256": "643f8a8dc8bd9c19225afffad2becfec5426180b3749cb208abdf1a6c8354efc"
+      },
+      "quiet tone in silence": {
+        "samples": 16000,
+        "loudest_dbfs": -42.94935960471474,
+        "voiced_seconds": 0.12,
+        "blocks": 100,
+        "first_block": [
+          0.0,
+          0.0
+        ],
+        "last_block": [
+          0.0,
+          0.0
+        ],
+        "meter": [
+          0.0,
+          0.0
+        ],
+        "wav_sha256": "4a56c8943f7198f6c942a101849b103c0283e22dec0e95caadb27ba6cfe5b4b3"
+      },
+      "loud tone": {
+        "samples": 16000,
+        "loudest_dbfs": -22.949359580444728,
+        "voiced_seconds": 0.0,
+        "blocks": 100,
+        "first_block": [
+          0.06975452601909637,
+          0.09999691694974899
+        ],
+        "last_block": [
+          0.07015857100486755,
+          0.09999691694974899
+        ],
+        "meter": [
+          0.07015857100486755,
+          0.09999691694974899
+        ],
+        "wav_sha256": "90206ac08388d740cf36ea650be3e43e842a3c4e3ed44e0f1fb233a704cd2be7"
+      },
+      "dc offset": {
+        "samples": 16000,
+        "loudest_dbfs": -120.0,
+        "voiced_seconds": 0.0,
+        "blocks": 100,
+        "first_block": [
+          0.20000000298023224,
+          0.20000000298023224
+        ],
+        "last_block": [
+          0.20000000298023224,
+          0.20000000298023224
+        ],
+        "meter": [
+          0.20000000298023224,
+          0.20000000298023224
+        ],
+        "wav_sha256": "baacd6cc7ecf9ea69e1592c5f94597034707177c58faf6d35c84bbe76c8d2bac"
+      },
+      "room noise": {
+        "samples": 64000,
+        "loudest_dbfs": -44.36578725256183,
+        "voiced_seconds": 0.0,
+        "blocks": 400,
+        "first_block": [
+          0.005892293993383646,
+          0.009940968826413155
+        ],
+        "last_block": [
+          0.005960225593298674,
+          0.009984713979065418
+        ],
+        "meter": [
+          0.005960225593298674,
+          0.009984713979065418
+        ],
+        "wav_sha256": "0732646443bb7dc70c67d3aefcfa804c89a3b10aea163be2ac7e4ad41eefe83c"
+      },
+      "speech over a floor": {
+        "samples": 56000,
+        "loudest_dbfs": -28.96995949372435,
+        "voiced_seconds": 1.53,
+        "blocks": 350,
+        "first_block": [
+          0.0016249993350356817,
+          0.002960802521556616
+        ],
+        "last_block": [
+          0.0017708343220874667,
+          0.002988698659464717
+        ],
+        "meter": [
+          0.0017708343220874667,
+          0.002988698659464717
+        ],
+        "wav_sha256": "26018a233016e8144f51a8a5df5f7235c9d8deb99ed58d592e6a2e666bbf4ae8"
+      },
+      "a click": {
+        "samples": 49600,
+        "loudest_dbfs": -16.928759667165103,
+        "voiced_seconds": 0.12,
+        "blocks": 310,
+        "first_block": [
+          0.0011970704654231668,
+          0.001993725774809718
+        ],
+        "last_block": [
+          0.0011160948779433966,
+          0.0019949821289628744
+        ],
+        "meter": [
+          0.0011160948779433966,
+          0.0019949821289628744
+        ],
+        "wav_sha256": "d4e23b99ab0a9165ccf8fa1f936f8dd81a735709cb00256b4e4428578673beac"
+      },
+      "odd length": {
+        "samples": 1237,
+        "loudest_dbfs": -13.41718269155039,
+        "voiced_seconds": 0.0,
+        "blocks": 8,
+        "first_block": [
+          0.20926356315612793,
+          0.2999907433986664
+        ],
+        "last_block": [
+          0.2068244218826294,
+          0.29996299743652344
+        ],
+        "meter": [
+          0.20969708263874054,
+          0.2999907433986664
+        ],
+        "wav_sha256": "5ce3c0923ccd90ed861eaa378390b86ea4581293178b9dc857821082fd0c9bbd"
+      }
+    },
+    "clips": {
+      "pre-roll, tail and release": [
+        [],
+        8800,
+        [
+          [
+            "samples",
+            1,
+            8000
+          ]
+        ],
+        null,
+        [
+          [
+            "samples",
+            1,
+            4800
+          ],
+          [
+            "finished",
+            1,
+            1450000000,
+            20000,
+            3200,
+            -120.0,
+            0.0
+          ]
+        ],
+        {
+          "active": [],
+          "ring": 28800
+        }
+      ],
+      "gaps are filled, a long gap fails the clip": [
+        [],
+        1600,
+        [
+          [
+            "samples",
+            7,
+            4160
+          ]
+        ],
+        [
+          [
+            "samples",
+            7,
+            30560
+          ]
+        ],
+        [
+          [
+            "failed",
+            7
+          ]
+        ],
+        {
+          "active": [],
+          "ring": 160
+        }
+      ],
+      "a tail that never arrives expires": [
+        [],
+        1600,
+        null,
+        [],
+        [
+          [
+            "finished",
+            2,
+            1000000000,
+            1600,
+            0,
+            -120.0,
+            0.0
+          ]
+        ],
+        {
+          "active": [],
+          "ring": 1600
+        }
+      ],
+      "a cold clip starts at the first buffer": [
+        0,
+        [
+          [
+            "samples",
+            1,
+            160
+          ]
+        ],
+        [
+          "finished",
+          1,
+          5000000000,
+          160,
+          80,
+          -120.0,
+          0.0
+        ],
+        {
+          "active": [],
+          "ring": 160
+        }
+      ],
+      "overlapping blocks are not written twice": [
+        [],
+        3200,
+        [
+          [
+            "samples",
+            3,
+            800
+          ]
+        ],
+        [
+          [
+            "samples",
+            3,
+            4000
+          ]
+        ],
+        null,
+        {
+          "active": [
+            3
+          ],
+          "ring": 8000
+        }
+      ]
+    }
+  }
+}

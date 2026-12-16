@@ -3,6 +3,7 @@
 //! It speaks protocol v1, JSON lines on stdin/stdout, to exactly one client: Dictator's Python supervisor.
 //! It is a hand, not a brain: policy decisions stay in Python. Logs go to stderr only.
 
+pub mod audio;
 pub mod clipboard;
 pub mod clock;
 pub mod dispatch;
@@ -32,5 +33,6 @@ pub fn registry() -> Registry {
     clipboard::register(&mut registry);
     window::register(&mut registry);
     hook::register(&mut registry);
+    audio::register(&mut registry);
     registry
 }

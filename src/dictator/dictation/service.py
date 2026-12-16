@@ -137,6 +137,7 @@ class DictationService:
         self._focus: Any = None
         self._paster: Any = None
         self._mic: Any = None
+        self._audio: Any = None
         self._player: Any = None
         self._silencer: Any = None
         self.driver: SessionDriver | None = None
@@ -211,6 +212,9 @@ class DictationService:
             self._mutex = None
         if self._mic is not None:
             self._mic.close()
+        if self._audio is not None:
+            self._audio.close()
+            self._audio = self._mic = None
         if self._player is not None:
             self._player.close()
         if self._silencer is not None:
@@ -314,6 +318,8 @@ class DictationService:
             log=self.log,
             preview=self._preview,
             detected_language=lambda id, lang: self._detected.__setitem__(id, lang),
+            preview_window=PREVIEW_WINDOW,
+            recorder=self._audio_backend().recorder,
         )
         self.driver = SessionDriver(SessionMachine(options, EnginePlan()), deps)
 
@@ -640,13 +646,26 @@ class DictationService:
             block = samples[-160:]
             self.hud.level(Levels.dbfs(float(np.sqrt(np.mean(block * block)))))
 
+    def _audio_backend(self) -> Any:
+        """The microphone and the clip recorder: the native helper's when its `audio` switch allows it and it can open
+        the device, else PortAudio and the in-process recorder (audio_native.py chooses at every open)."""
+        if self._audio is None:
+            from .audio_native import AudioBackend
+            helper = self.harness.components.get("native") if self.harness is not None else None
+            self._audio = AudioBackend(helper, self._on_samples, lambda reason: self.driver.microphone_failed(reason)
+                                       if self.driver else None, self.log)
+            self._audio.microphone.meter_callback = self._meter
+            self._audio.microphone.level_callback = self._level
+        return self._audio
+
     def _ensure_mic(self) -> Any:
         if self._mic is None:
-            from .audio import Microphone
-            self._mic = Microphone(self._on_samples, lambda reason: self.driver.microphone_failed(reason)
-                                   if self.driver else None, self.log)
-            self._mic.meter_callback = self._meter
+            self._mic = self._audio_backend().microphone
         return self._mic
+
+    def _level(self, dbfs: float) -> None:
+        if self.hud is not None:
+            self.hud.level(dbfs)
 
     def _open_mic(self) -> None:
         s = self._settings

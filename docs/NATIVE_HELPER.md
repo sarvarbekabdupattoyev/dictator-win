@@ -102,7 +102,7 @@ after use).
 |---|---|---|
 | `sys` | `ping`, `clock`, `shutdown`, `features` | `hello`, `log` (warnings worth journaling) |
 | `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough), `modifiers`, `drop_stale_modifiers` (settle_ns), `status` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`), `hook.stopped` |
-| `audio` | `devices`, `start` (device), `stop`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_cancel`, `clip_save` (id → WAV path) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
+| `audio` | `devices`, `start` (device, avoid_bluetooth), `stop`, `status`, `reset`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_expire` (now), `clip_cancel`, `clip_release`, `clip_save` (id, path, last_samples → WAV) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
 | `whisper` | `load` (model_path, device, threads), `status`, `transcribe` (clip id or WAV path, languages, preview), `cancel` | `whisper.status` |
 | `input` | `chord` (chord, `source` voice\|agent), `text` (text, `source`; batched like `uia.text_batches` / `paste_rules.typing_chunks`), `modifiers` (held, risky), `wait_modifiers` (limit_ms, poll_ms) | — |
 | `clipboard` | `sequence`, `capture` (→ `handle`, `concealed`, `slow`), `write` (text, transient), `restore` (handle), `release` (handle), `text` | — |
@@ -156,6 +156,26 @@ first (a start that timed out may have installed it). After a switch it sends th
 replayed that way (stop Python, `hook.set_policy`, `hook.start`) rather than from `on_restart`, which runs while the
 Python fallback still hooks. Its `input_revision` is the helper's `window.input_revision` tagged with the native
 start count (never equal across helper restarts or to a Python value).
+
+Microphone (T05): a port of `dictation/audio.py` + `audio_core.py`. One `audio` thread reads WASAPI in shared mode
+(crate `wasapi`, event driven, the device's own mix format as `f32`; the default device or one picked like Python's
+`pick_device`: name, endpoint id, substring, "avoid the Bluetooth headset"), downmixes the first two channels and
+resamples to 16 kHz mono with rubato's FFT resampler (a band-limited sinc, the quality class of soxr HQ; its delay is
+trimmed so output stays aligned in time), then stamps each block on the `perf_counter_ns` clock like
+`Microphone._callback` (the newest sample's time is "now" minus what the resampler still holds; a block within 20 ms
+of the previous end is made contiguous). The ring (10 s), the clip recorder (pre-roll, 2 s gap filling, tail gap,
+deadline expiry) and the levels are the same algorithms with the same rounding as `audio_core.py`;
+`tests/native/audio_cases.json` is computed by Python and replayed by `cargo test`, so the numbers cannot drift.
+`audio.level` carries `rms`, `peak`, `rms_dbfs`, `peak_dbfs`, `start`, `at` (one per 50 ms of audio, the last 10 ms
+block like `Meter.ingest`); `audio.clip` is sent when a clip finishes on its own (`kind` finished: `id`, `start`,
+`samples`, `tail_samples`, `duration_ns`, `loudest_dbfs`, `voiced_seconds`) or fails (`kind` failed); `clip_finish` and
+`clip_expire` return the same payloads in their answers instead. `audio.device_lost` means a read failed or no packet
+came for 3 s: the stream is gone and `audio.start` opens it again (Python's session machine retries once, as before).
+Audio never crosses the pipe: clips stay in the helper (at most 8 finished clips / 256 MiB, oldest dropped; `clip_release`
+frees one) and `clip_save` writes a 16-bit WAV at an absolute `.wav` path Python chose (never overwrites; `last_samples`
+for a live preview). Python: `dictation.audio_native.AudioBackend` gives service.py/driver.py `microphone` and `recorder`
+with the surfaces of `Microphone` and `ClipRecorder`; every `open` asks `helper.use("audio")` and falls back to PortAudio
+on any error; a clip belongs to the implementation that began it.
 
 ## Rollout and fallback
 

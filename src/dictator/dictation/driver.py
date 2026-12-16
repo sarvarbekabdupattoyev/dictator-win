@@ -128,6 +128,8 @@ class DriverDeps:
     detected_language: Callable[[int, str], None] = lambda _id, _lang: None
     preview: Callable[[int, np.ndarray], Future[TranscriptUpdate] | None] | None = None
     preview_interval: int = 1_000 * clock.MS
+    preview_window: int | None = None       # a preview needs only this many of the newest samples
+    recorder: Any = None                    # a ClipRecorder-shaped object (the native helper's, see audio_native.py)
 
 
 @dataclass
@@ -148,7 +150,10 @@ class SessionDriver:
         if deps.schedule is None:
             self._scheduler = Scheduler(deps.now)
             deps.schedule = self._scheduler.schedule
-        self.recorder = ClipRecorder()
+        self.recorder = deps.recorder if deps.recorder is not None else ClipRecorder()
+        attach = getattr(self.recorder, "attach", None)
+        if attach is not None:      # clips that finish by themselves (inside the helper) arrive as events
+            attach(lambda event: self.async_(lambda: self._clip_event(event)))
         self._streams: dict[int, _Stream] = {}
         self._clips: dict[int, np.ndarray] = {}
         self._awaiting_audio: set[int] = set()
@@ -418,7 +423,7 @@ class SessionDriver:
         if cap is None or cap.id != id or cap.phase != "recording" or stream is None or d.preview is None:
             return
         if not stream.preview_busy:
-            samples = self.recorder.samples(id)
+            samples = self.recorder.samples(id, d.preview_window)
             if samples.size >= 8000:
                 future = d.preview(id, samples)
                 if future is not None:
