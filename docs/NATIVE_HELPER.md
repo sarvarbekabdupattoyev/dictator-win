@@ -89,8 +89,10 @@ after use).
 - stderr: one line per log message (`LEVEL [thread] target: message`, panics included), level from
   `DICTATOR_NATIVE_LOG` (`off`…`trace`, default `info`). The supervisor must drain stderr continuously: a full stderr
   pipe would stall the helper. Logs never carry user content (params, clipboard, dictated text, window titles).
-- Times (`at`, `from_time`, …) are nanoseconds on the QueryPerformanceCounter clock, the same clock as Python's
-  `time.monotonic_ns()` on Windows, so hook and audio times compare directly with Python's.
+- Times (`at`, `from_time`, …) are nanoseconds on the QueryPerformanceCounter clock, computed exactly like Python's
+  `time.perf_counter_ns()` (`dictation.clock.now`), so hook and audio times compare directly with Python's.
+  `time.monotonic_ns()` is that clock only from Python 3.13; on 3.12 it is `GetTickCount64`, so compare with
+  `perf_counter_ns`. `sys.clock` → `{"now": ns}` reads the helper's clock (a test proves the two agree).
 - Shared test vectors: `tests/native/protocol_cases.jsonl` — requests, expected responses and malformed lines.
   Both `cargo test` and pytest read it, so the two sides cannot drift.
 
@@ -98,8 +100,8 @@ after use).
 
 | Namespace | Methods | Events |
 |---|---|---|
-| `sys` | `ping`, `shutdown`, `features` | `hello`, `log` (warnings worth journaling) |
-| `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough, recorder), `modifiers`, `drop_stale_modifiers` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`) |
+| `sys` | `ping`, `clock`, `shutdown`, `features` | `hello`, `log` (warnings worth journaling) |
+| `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough), `modifiers`, `drop_stale_modifiers` (settle_ns), `status` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`), `hook.stopped` |
 | `audio` | `devices`, `start` (device), `stop`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_cancel`, `clip_save` (id → WAV path) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
 | `whisper` | `load` (model_path, device, threads), `status`, `transcribe` (clip id or WAV path, languages, preview), `cancel` | `whisper.status` |
 | `input` | `chord` (chord, `source` voice\|agent), `text` (text, `source`; batched like `uia.text_batches` / `paste_rules.typing_chunks`), `modifiers` (held, risky), `wait_modifiers` (limit_ms, poll_ms) | — |
@@ -114,13 +116,42 @@ helper refuses chords Python refuses (Windows key, Ctrl+Esc, Ctrl+Alt+Del, ...) 
 while the session is locked (`locked`); the pinned-window guard stays in Python, which sends agent text one
 200-event piece per call. The clipboard lives on its own thread with a message-only window; a `capture` stays in the
 helper (at most 8 captures / 256 MiB, oldest dropped, `release` frees one) and a `concealed` one is never restored.
-`window.input_revision` counts the helper's own hook input and stays 0 until the hook (T04) runs there: the paster
-keeps using the Python hook's counter until then. `window.target` has no focused-element data (UI Automation).
+`window.input_revision` counts the helper's own hook input (0 while the hook runs in Python); the paster reads
+it through the hook adapter's `input_revision`, whichever hook runs. `window.target` has no focused-element data
+(UI Automation).
 Python: `dictation.paste_native.NativePastePlatform` (per-operation fallback) and `winctl.uia.send_chord/send_text`.
 
 The hook decides swallowing **inside the callback** from the last `hook.set_policy` (it cannot wait for Python);
 events go to a bounded channel that never blocks the hook (when full, mouse events are dropped first, then the
 drop is reported in `sys.log`).
+
+Keyboard hook (T04): a port of `dictation/win/hook.py`. One `hook` thread installs `WH_KEYBOARD_LL`,
+`WH_MOUSE_LL`, the `EVENT_SYSTEM_FOREGROUND` WinEvent hook and a hidden window for `WM_WTSSESSION_CHANGE`, and runs
+its own message loop; the tracker (held modifiers, swallow memo) lives on that thread and is never locked: Python's
+`modifiers` / `drop_stale_modifiers` / `reinstall` / `stop` are jobs posted to it, answered through a `hook-replies`
+thread so a client that stops reading never stalls the callbacks. Policy wire form:
+`{"binding": B|null, "cancel": B|null, "cancel_active": bool, "passthrough": bool}` with
+`B = {"key": 1..255|null, "control"|"alt"|"shift"|"win": "left"|"right"|"either"|"both"|null}`; the callback copies a
+new policy without waiting (`try_lock`). Swallow rules, markers (`VOICE` passes unseen, `AGENT` only bumps
+`window.input_revision`), AltGr's fake LCtrl and modifier auto-repeat are as in Python; routing events to the
+settings page's shortcut recorder stays in Python (the helper only needs `passthrough`). The event channel holds
+4096 events; mouse events are dropped from half full, everything when full; a drop is logged and, when a key,
+modifier or window event was lost, followed by a `tapDisabled` "hook events dropped". Every 5 s the thread compares
+`GetLastInputInfo` with its last callback (`LowLevelHooksTimeout` drops a slow hook silently): input more than 1 s
+newer means the hook was dropped → reinstall, forget tracked keys, `tapDisabled` "hook re-installed" — except while
+an elevated window is in front of a non-elevated helper (UIPI keeps that input from the hook by design). A named
+mutex (`Local\DictatorNativeHook`) keeps two helpers from hooking at once (`hook.start` → `busy` after 1 s; a
+killed helper's abandoned mutex is taken over). `hook.status` reports the callback latency (p50 / p99 / max, 1 µs
+buckets) and the drop and reinstall counts. `hook.stopped` means the hook thread ended without `hook.stop`.
+
+Python: `dictation.hook_native.NativeKeyboardHook` has `KeyboardHook`'s surface; `make_keyboard_hook` picks it at
+dictation start unless the `hook` switch is `off` (then the plain `KeyboardHook`, as before). It pushes the policy
+on every change (worker thread, latest wins) and runs the Python `KeyboardHook` in-process whenever the helper
+cannot be used (starting, restarting, failed, off) or sent `hook.stopped`: on every `native.state` event it
+re-selects, always stopping the old hook before starting the new one, so the two never hook together. A restart is
+replayed that way (stop Python, `hook.set_policy`, `hook.start`) rather than from `on_restart`, which runs while the
+Python fallback still hooks. Its `input_revision` is the helper's `window.input_revision` tagged with the native
+start count (never equal across helper restarts or to a Python value).
 
 ## Rollout and fallback
 

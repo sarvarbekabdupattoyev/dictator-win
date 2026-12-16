@@ -1,4 +1,4 @@
-//! The `sys` namespace: `sys.ping`, `sys.features`, `sys.shutdown` (and the `hello` event's contents).
+//! The `sys` namespace: `sys.ping`, `sys.clock`, `sys.features`, `sys.shutdown` (and the `hello` event's contents).
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,11 @@ pub fn register(registry: &mut Registry) {
     registry.method("sys.ping", |_, params| {
         parse_params::<NoParams>(params)?;
         Ok(json!({"pong": true}))
+    });
+    // The helper's clock (Python's `perf_counter_ns`): lets Python check that times compare directly.
+    registry.method("sys.clock", |_, params| {
+        parse_params::<NoParams>(params)?;
+        Ok(json!({"now": crate::clock::now_ns()}))
     });
     registry.method("sys.features", |ctx, params| {
         parse_params::<NoParams>(params)?;

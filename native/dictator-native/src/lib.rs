@@ -4,8 +4,10 @@
 //! It is a hand, not a brain: policy decisions stay in Python. Logs go to stderr only.
 
 pub mod clipboard;
+pub mod clock;
 pub mod dispatch;
 pub mod framing;
+pub mod hook;
 pub mod input;
 pub mod keys;
 pub mod logging;
@@ -29,5 +31,6 @@ pub fn registry() -> Registry {
     input::register(&mut registry);
     clipboard::register(&mut registry);
     window::register(&mut registry);
+    hook::register(&mut registry);
     registry
 }

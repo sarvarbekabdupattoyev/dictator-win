@@ -4,6 +4,7 @@
 //! Ports of `dictation/win/focus.py` (the app part; the focused *element* is UI Automation and stays in Python
 //! until the `uia` namespace exists), `WindowsPastePlatform.reactivate` and `winctl.winutil.session_locked`.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,9 +26,9 @@ use windows::core::{BOOL, PWSTR};
 use crate::dispatch::Registry;
 use crate::protocol::{NoParams, parse_params};
 
-/// Bumped by the keyboard hook (T04) on every key the user types or the mouse clicks; the paster compares it before
-/// and after a paste to see the user moved on. Until the hook lives in the helper it stays 0, and Python keeps
-/// using its own hook's counter.
+/// Bumped by the keyboard hook (`hook` namespace) on every key the user types or the mouse clicks, on the desktop
+/// tools' injected keys and clicks, and on every foreground change; the paster compares it before and after a paste
+/// to see the user moved on (`KeyboardHook.input_revision` in Python). Stays 0 while the hook runs in Python.
 static INPUT_REVISION: AtomicU64 = AtomicU64::new(0);
 
 pub fn bump_input_revision() {
@@ -128,6 +129,22 @@ unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
         let _ = CloseHandle(token);
         ok.then_some(elevation.TokenIsElevated != 0)
     }
+}
+
+/// True when the foreground window belongs to an elevated process and this helper is not elevated: Windows then
+/// keeps that window's keyboard and mouse input from our low-level hooks (UIPI).
+pub fn foreground_elevated_above_us() -> bool {
+    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+    // SAFETY: no arguments.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let pid = process_id(hwnd);
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    !*SELF_ELEVATED.get_or_init(|| process_elevated(std::process::id())) && process_elevated(pid)
 }
 
 /// `Some(true)` while this Windows session is locked, `Some(false)` when unlocked, `None` when unknown. Asks

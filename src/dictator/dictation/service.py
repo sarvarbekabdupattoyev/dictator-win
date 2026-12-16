@@ -318,20 +318,22 @@ class DictationService:
         self.driver = SessionDriver(SessionMachine(options, EnginePlan()), deps)
 
     def _start_windows(self) -> None:
+        from .hook_native import make_keyboard_hook
         from .paste import Paster, WindowsPastePlatform
         from .player import TonePlayer
         from .win.focus import FocusProbe
-        from .win.hook import KeyboardHook, single_instance
+        from .win.hook import single_instance
         self._player = self._player or TonePlayer(self.log)
         self._player.volume = self._settings.sound_volume
         self._focus = FocusProbe(log=self.log)
         self._commands = queue.SimpleQueue()
         self._stop_controller.clear()
-        hook = KeyboardHook(on_input=self._commands.put, log=self.log)
+        helper = self.harness.components.get("native") if self.harness is not None else None
+        # The native helper's hook when its `hook` switch is not off (falls back to the Python hook by itself)
+        hook = make_keyboard_hook(helper, self._commands.put, self.log)
         assert self.driver is not None
         scheduler = self.driver.deps.schedule
         assert scheduler is not None
-        helper = self.harness.components.get("native") if self.harness is not None else None
         if helper is not None:      # asks helper.use("paste") per operation; the Python code is the fallback
             from .paste_native import NativePastePlatform
             platform: WindowsPastePlatform = NativePastePlatform(self._focus, lambda: hook.input_revision, scheduler,
