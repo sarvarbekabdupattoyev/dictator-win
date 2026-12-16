@@ -243,6 +243,9 @@ fn bad_params_are_refused() {
             "whisper.load",
             json!({"model_path": "C:\\m\\ggml-tiny.bin", "extra": 1}),
         ),
+        ("whisper.load", json!({"model_path": "\\\\server\\m\\ggml-tiny.bin"})),
+        ("whisper.transcribe", json!({"wav": "\\\\.\\pipe\\x.wav"})),
+        ("whisper.transcribe", json!({"wav": "//server/share/x.wav"})),
         ("whisper.transcribe", json!({})),
         ("whisper.transcribe", json!({"clip": 1, "wav": wav})),
         ("whisper.transcribe", json!({"clip": 0})),
@@ -356,6 +359,13 @@ fn transcribes_the_fixture_with_the_language_rules() {
     assert_eq!(quiet["language"], "uz");
     assert_eq!(quiet["timings"]["speech_ms"], 0);
 
+    // A directory is not a WAV file (and nothing but a regular file is read).
+    let folder = std::env::temp_dir().join(format!("dictator-whisper-dir-{}.wav", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (code, message) = helper.error("whisper.transcribe", &json!({"wav": folder}));
+    let _ = std::fs::remove_dir(&folder);
+    assert_eq!(code, "bad_request", "{message}");
+
     // A clip the audio namespace does not have.
     let (code, message) = helper.error("whisper.transcribe", &json!({"clip": 424_242}));
     assert_eq!((code.as_str(), message.as_str()), ("bad_request", "no such clip"));
@@ -410,4 +420,31 @@ fn a_final_supersedes_previews_and_cancel_aborts() {
     let again = helper.ok("whisper.transcribe", &json!({"wav": wav, "languages": ["en"]}));
     assert!(words(again["text"].as_str().unwrap()).contains("lazy dog"));
     assert_eq!(helper.ok("whisper.status", &json!({}))["busy"], false);
+}
+
+#[test]
+fn at_most_eight_jobs_wait() {
+    let Some((tiny, vad)) = models() else { return };
+    let mut helper = Helper::start();
+    load(&mut helper, &tiny, &vad);
+    let wav = FIXTURE.replace('/', "\\");
+    let job = json!({"wav": wav, "languages": ["en"]});
+    let ids: Vec<u64> = (0..11).map(|_| helper.send("whisper.transcribe", &job)).collect();
+    let within = Duration::from_secs(60);
+    let first_refusal = (0..ids.len())
+        .find_map(|i| {
+            let answer = helper.wait(ids[i], within);
+            (answer["ok"] == false).then_some((i, answer))
+        })
+        .expect("a refusal");
+    let (i, answer) = first_refusal;
+    assert_eq!(answer["error"]["code"], "busy", "{answer}");
+    assert_eq!(answer["error"]["message"], "too many Whisper jobs are waiting");
+    // One running (or about to be) + eight waiting were accepted ahead of it.
+    assert!((8..=9).contains(&i), "first refusal at {i}");
+    helper.ok("whisper.cancel", &json!({}));
+    for id in &ids[i + 1..] {
+        let answer = helper.wait(*id, within);
+        assert!(answer["ok"] == true || answer["error"]["code"] == "busy", "{answer}");
+    }
 }

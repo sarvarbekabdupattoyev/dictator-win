@@ -74,6 +74,11 @@ pub struct Transcript {
 pub enum EngineError {
     TooLong,
     Aborted,
+    /// No model is loaded (`unavailable`).
+    NoModel,
+    /// The request's audio cannot be had: no such clip, an unreadable or unsupported WAV (`bad_request`).
+    BadAudio(String),
+    /// whisper.cpp failed (`internal`).
     Failed(String),
 }
 
@@ -282,7 +287,8 @@ impl Model {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        params.set_language(Some(language.unwrap_or("auto")));
+        // None (a null pointer) is whisper.cpp's "detect"; whisper-rs never frees the string of a Some.
+        params.set_language(language);
         // SAFETY: `abort_requested` only reads a static atomic and ignores its (null) user data.
         unsafe {
             params.set_abort_callback(Some(abort_requested));

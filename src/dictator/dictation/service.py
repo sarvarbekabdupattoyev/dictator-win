@@ -757,11 +757,16 @@ class DictationService:
         s = self._settings
         self._languages = candidate_languages(s)
         w = self.worker.status
-        ready = w.state in ("starting", "loading", "ready")
+        native = s.engine == "native" and self.native_whisper.usable()
+        # With the native engine chosen faster-whisper may not have been started; submit() starts it on first use,
+        # so while dictation runs a stopped worker still counts, and it is warmed up as soon as it is needed.
+        startable = self._started and w.state == "stopped"
+        ready = w.state in ("starting", "loading", "ready") or startable
+        if startable and not native:
+            threading.Thread(target=self.worker.start, name="dictation-whisper-start", daemon=True).start()
         reason = None
         if w.state == "failed":
             reason = w.error or EnginePlan.WHISPER_UNAVAILABLE
-        native = s.engine == "native" and self.native_whisper.usable()
         plan = EnginePlan.choose(s.engine, whisper_ready=ready, whisper_reason=reason,
                                  external=bool(self._external_transcribers()), languages=tuple(self._languages),
                                  native_ready=native)

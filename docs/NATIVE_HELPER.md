@@ -183,22 +183,27 @@ Silero VAD model) is loaded and warmed up, and is a no-op for the options alread
 say `loading`, `ready` or `failed`. `whisper.transcribe` follows `whisper_engine.py`: speech only through the VAD
 with faster-whisper's `vad_filter` options (threshold 0.5, min silence 2 s, pad 400 ms; segment times are mapped
 back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
-once, the best of the candidates wins, ties in the given order), `no_context` (= `condition_on_previous_text=False`),
-no timestamp tokens, greedy on the CPU and for previews. The answer has `text`, `language`, `confidence` (exp of the
-mean token log-probability), `segments` (start_ms, end_ms, text, no_speech), `candidates` (their probabilities),
-`beam` and `timings`. Audio: a clip of the `audio` namespace by id (kept or still recording, `last_samples` for a
-preview) or a 16 kHz mono/stereo 16-bit or float WAV at an absolute path (at most 15 minutes, else `bad_request`
-"The dictation is too long."). Jobs run one at a time; a preview still waiting is dropped when a newer transcription
-arrives, and a final one aborts a running preview (both answer `busy` "superseded by a newer transcription");
-`whisper.cancel` answers the cancelled ones `busy` "cancelled"; at most 8 wait. Flash attention is off: in this CPU
+once, the best of the candidates wins, ties in the given order), `no_context` (=
+`condition_on_previous_text=False`), no timestamp tokens, greedy on the CPU and for previews. The answer has `text`,
+`language`, `confidence` (exp of the mean token log-probability), `segments` (start_ms, end_ms, text, no_speech),
+`candidates` (their probabilities), `beam` and `timings`. Audio: a clip of the `audio` namespace by id (kept or
+still recording, `last_samples` for a preview) or a 16 kHz mono/stereo 16-bit or float WAV at an absolute local
+path, a regular file (UNC and device paths are refused; at most 15 minutes, else `bad_request` "The dictation is too
+long."). Jobs run one at a time; a preview still waiting is dropped when a newer transcription arrives, and a final
+one aborts a running preview (both answer `busy` "superseded by a newer transcription"); `whisper.cancel` answers
+the cancelled ones `busy` "cancelled"; at most 8 jobs (loads included) wait. Flash attention is off: in this CPU
 build it halves the speed. The build targets the portable x86-64 baseline (`GGML_NATIVE=OFF`: AVX2, FMA, F16C, BMI2;
 `native/.cargo/config.toml`); on an older CPU the helper offers no `whisper` feature. whisper.cpp's own log lines
 are demoted (info → debug) and its debug lines dropped. Python: `dictation.whisper_native` — engine kind `native`
-(chosen explicitly; `automatic` is unchanged until T09), `NativeWhisper` (model from `dictation.ggml_models`:
-GGML files from the official whisper.cpp repository with pinned SHA-256, downloaded in the background next to the
+(chosen explicitly; `automatic` is unchanged until T09), `NativeWhisper` (model from `dictation.ggml_models`: GGML
+files from the official whisper.cpp repository with pinned SHA-256, downloaded in the background next to the
 faster-whisper models, loaded lazily and again after a helper restart), the dictation recognizer and
 `NativeTranscriber`, both falling back to faster-whisper per transcription on `unavailable`, `not_running`,
-`timeout` or `internal`. Python sends the samples as a float WAV (DICTATOR_HOME\tmp, deleted after the call).
+`timeout` (after `whisper.cancel`), `internal` or `bad_request`, and whenever the helper is not ready, the device
+setting is a GPU, or the model is missing or failed to load (not tried again until the helper or the settings
+change); never on `busy`. While dictation runs with `native` chosen, faster-whisper is started as soon as it may be
+needed. Python sends the samples as a float WAV (DICTATOR_HOME\tmp, deleted after the call; leftovers older than 10
+minutes are swept on first use).
 
 ## Rollout and fallback
 

@@ -29,7 +29,7 @@ use crate::dispatch::{Registry, Responder};
 use crate::outbox::Outbox;
 use crate::protocol::{ErrorCode, MethodError, NoParams, parse_params};
 
-/// Transcriptions waiting (beyond it: `busy`). Python waits for each result, so a handful is plenty.
+/// Jobs waiting, loads included (beyond it: `busy`). Python waits for each result, so a handful is plenty.
 const MAX_QUEUED: usize = 8;
 /// A WAV file bigger than 15 minutes of 16 kHz stereo float (plus headers) is refused before it is read.
 const MAX_WAV_BYTES: u64 = (engine::MAX_SAMPLES as u64) * 8 + 1024 * 1024;
@@ -127,10 +127,13 @@ struct Request {
     preview: bool,
 }
 
-/// An absolute path with the given extension (case-insensitive), of a sane length.
+/// An absolute local path with the given extension (case-insensitive), of a sane length. UNC and device paths
+/// (`\\server\share`, `\\.\pipe\x.wav`, `\\?\...`) are refused: no network access, no blocking pipes.
 fn checked_path(path: &str, extension: &str, what: &str) -> Result<PathBuf, MethodError> {
     let p = Path::new(path);
     if path.len() > MAX_PATH_BYTES
+        || path.starts_with("\\\\")
+        || path.starts_with("//")
         || !p.is_absolute()
         || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension))
     {
@@ -291,6 +294,7 @@ fn enqueue(outbox: &Outbox, job: Job) {
     let w = worker();
     let mut dropped = Vec::new();
     let mut refused = None;
+    let mut unserved = Vec::new();
     {
         let mut inner = lock(&w.inner);
         if inner.outbox.is_none() {
@@ -310,16 +314,10 @@ fn enqueue(outbox: &Outbox, job: Job) {
                 running.aborted = Some("superseded by a newer transcription");
                 ABORT.store(true, Ordering::Relaxed);
             }
-            let waiting = inner
-                .queue
-                .iter()
-                .filter(|j| matches!(j, Job::Transcribe { .. }))
-                .count();
-            if waiting >= MAX_QUEUED {
-                refused = Some(job);
-            } else {
-                inner.queue.push_back(job);
-            }
+        }
+        // Loads count too: nothing may pile up without bound.
+        if inner.queue.len() >= MAX_QUEUED {
+            refused = Some(job);
         } else {
             inner.queue.push_back(job);
         }
@@ -327,7 +325,10 @@ fn enqueue(outbox: &Outbox, job: Job) {
             let spawned = std::thread::Builder::new().name("whisper".into()).spawn(run);
             match spawned {
                 Ok(_) => inner.started = true,
-                Err(e) => log::error!("cannot start the `whisper` thread: {e}"),
+                Err(e) => {
+                    log::error!("cannot start the `whisper` thread: {e}");
+                    unserved.extend(inner.queue.drain(..));
+                }
             }
         }
         w.wake.notify_one();
@@ -336,7 +337,11 @@ fn enqueue(outbox: &Outbox, job: Job) {
         responder.err(MethodError::new(ErrorCode::Busy, "superseded by a newer transcription"));
     }
     if let Some(Job::Transcribe { responder, .. } | Job::Load { responder, .. }) = refused {
-        responder.err(MethodError::new(ErrorCode::Busy, "too many transcriptions are waiting"));
+        responder.err(MethodError::new(ErrorCode::Busy, "too many Whisper jobs are waiting"));
+    }
+    for job in unserved {
+        let (Job::Transcribe { responder, .. } | Job::Load { responder, .. }) = job;
+        responder.err(MethodError::internal("the Whisper thread could not start"));
     }
 }
 
@@ -444,11 +449,12 @@ fn model_name(path: &Path) -> String {
 /// Reads the audio and transcribes it (the `whisper` thread).
 fn transcribe(model: Option<&mut Model>, request: &Request) -> Result<Transcript, EngineError> {
     let Some(model) = model else {
-        return Err(EngineError::Failed(NO_MODEL.to_owned()));
+        return Err(EngineError::NoModel);
     };
     match &request.source {
         Source::Clip { id, last } => {
-            let audio = crate::audio::clip_audio(*id, *last).ok_or_else(|| EngineError::Failed(NO_CLIP.to_owned()))?;
+            let audio =
+                crate::audio::clip_audio(*id, *last).ok_or_else(|| EngineError::BadAudio(NO_CLIP.to_owned()))?;
             model.transcribe(audio.samples(), &request.languages, request.preview)
         }
         Source::Wav(path) => {
@@ -461,16 +467,25 @@ fn transcribe(model: Option<&mut Model>, request: &Request) -> Result<Transcript
 const NO_MODEL: &str = "no Whisper model is loaded";
 const NO_CLIP: &str = "no such clip";
 
+/// Opens the file once and reads at most [`MAX_WAV_BYTES`] + 1 bytes of it (a regular file only: no pipes, no
+/// devices), so a file that grows after a size check cannot make it read more.
 fn read_wav(path: &Path) -> Result<Vec<f32>, EngineError> {
-    let unreadable = |e: std::io::Error| EngineError::Failed(format!("cannot read the WAV file: {}", e.kind()));
-    let size = std::fs::metadata(path).map_err(unreadable)?.len();
-    if size > MAX_WAV_BYTES {
+    use std::io::Read;
+    let unreadable = |e: std::io::Error| EngineError::BadAudio(format!("cannot read the WAV file: {}", e.kind()));
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(EngineError::BadAudio("the WAV path is not a file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WAV_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_WAV_BYTES {
         return Err(EngineError::TooLong);
     }
-    let bytes = std::fs::read(path).map_err(unreadable)?;
     wav::read(&bytes, engine::MAX_SAMPLES).map_err(|e| match e {
         wav::WavError::TooLong => EngineError::TooLong,
-        wav::WavError::Unsupported(why) => EngineError::Failed(format!("unsupported WAV file: {why}")),
+        wav::WavError::Unsupported(why) => EngineError::BadAudio(format!("unsupported WAV file: {why}")),
     })
 }
 
@@ -478,10 +493,8 @@ fn engine_error(e: EngineError) -> MethodError {
     match e {
         EngineError::TooLong => MethodError::bad_request(engine::TOO_LONG),
         EngineError::Aborted => MethodError::new(ErrorCode::Busy, "cancelled"),
-        EngineError::Failed(m) if m == NO_MODEL => MethodError::new(ErrorCode::Unavailable, m),
-        EngineError::Failed(m) if m == NO_CLIP || m.starts_with("unsupported WAV") || m.starts_with("cannot read") => {
-            MethodError::bad_request(m)
-        }
+        EngineError::NoModel => MethodError::new(ErrorCode::Unavailable, NO_MODEL),
+        EngineError::BadAudio(m) => MethodError::bad_request(m),
         EngineError::Failed(m) => MethodError::internal(m),
     }
 }

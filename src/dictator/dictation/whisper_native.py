@@ -11,9 +11,11 @@ after the call): the dictation clip arrives here as samples, already read back f
 the microphone is native, so this is one small file per transcription (about 640 KB for 10 s).
 
 faster-whisper (`whisper_engine.py`) stays the fallback, per operation, when the helper cannot do the job: not
-switched on or not ready, no `whisper` feature (an older CPU), the model missing or still downloading, or the call
-failing with `unavailable`, `not_running`, `timeout` or `internal`. `busy` means the helper dropped a preview a newer
-transcription superseded, or a cancelled one: nothing to fall back for. Everything the helper answers is untrusted.
+switched on or not ready, no `whisper` feature (an older CPU), a GPU device setting (this build is CPU only), the model
+missing, still downloading or failing to load (not tried again until the helper or the settings change), or the call
+failing with `unavailable`, `not_running`, `timeout` (the helper's job is cancelled first), `internal` or `bad_request`
+(a request this side built wrongly). `busy` means the helper dropped a preview a newer transcription superseded, or a
+cancelled one: nothing to fall back for. Everything the helper answers is untrusted.
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ from . import ggml_models
 from .whisper_engine import DEFAULT_LANGUAGES, MAX_BYTES, MAX_SECONDS, WhisperTranscriber
 
 CAPABILITY = "whisper"
-FALLBACK_CODES = frozenset({"unavailable", "not_running", "timeout", "internal", "unknown_method"})
+FALLBACK_CODES = frozenset({"unavailable", "not_running", "timeout", "internal", "unknown_method", "bad_request"})
+STALE_WAV_SECONDS = 600                 # leftovers of a crash: older temporary WAVs are deleted on first use
 LOAD_TIMEOUT = 180.0                    # large-v3-turbo from a slow disk
 TOO_LONG = "The dictation is too long."
 _MAX_TEXT = 1_000_000
@@ -81,6 +84,8 @@ class NativeWhisper:
         self._lock = threading.Lock()              # one load at a time (never taken on the native-events thread)
         self._generation = 0                       # bumped on every helper state change
         self._loaded: tuple | None = None          # what the current helper process has loaded
+        self._failed: tuple | None = None          # what it failed to load (not tried again with the same key)
+        self._swept = False
         self._fetching: set[str] = set()
         self._fetch_lock = threading.Lock()
         self._subscribed: Any = None
@@ -107,7 +112,7 @@ class NativeWhisper:
     def _on_state(self, status: Any) -> None:
         # Runs on the native-events thread: quick, no waiting. A restarted or stopped helper has no model.
         self._generation += 1
-        self._loaded = None
+        self._loaded = self._failed = None
         try:
             self._on_change()
         except Exception as e:  # noqa: BLE001
@@ -123,8 +128,12 @@ class NativeWhisper:
         model = self.model()
         if model is None:
             return f"no native model for {self._settings()[0]!r}"
+        if self._device() != "cpu":
+            return "the native engine runs on the CPU only"
         if not ggml_models.present(model, self.root) or not ggml_models.present(ggml_models.VAD, self.root):
             return "the native model is not downloaded yet"
+        if self._failed is not None and self._failed == self._key(helper, model):
+            return "the native model failed to load"
         return None
 
     def usable(self) -> bool:
@@ -163,11 +172,7 @@ class NativeWhisper:
                     self._fetching.discard(name)
         threading.Thread(target=run, name="dictation-native-whisper", daemon=True).start()
 
-    def ensure_loaded(self) -> None:
-        helper = self.helper()
-        model = self.model()
-        if helper is None or model is None or not ggml_models.present(model, self.root):
-            raise NativeError("unavailable", "the native model is not available")
+    def _params(self, model: ggml_models.GgmlModel) -> dict[str, Any]:
         params: dict[str, Any] = {
             "model_path": str(ggml_models.path_of(model, self.root)),
             "threads": int(self.threads),
@@ -175,11 +180,28 @@ class NativeWhisper:
         }
         if ggml_models.present(ggml_models.VAD, self.root):
             params["vad_model_path"] = str(ggml_models.path_of(ggml_models.VAD, self.root))
+        return params
+
+    def _key(self, helper: Any, model: ggml_models.GgmlModel) -> tuple:
+        return (id(helper), self._generation, tuple(sorted(self._params(model).items())))
+
+    def ensure_loaded(self) -> None:
+        helper = self.helper()
+        model = self.model()
+        if helper is None or model is None or not ggml_models.present(model, self.root):
+            raise NativeError("unavailable", "the native model is not available")
         with self._lock:
-            key = (id(helper), self._generation, tuple(sorted(params.items())))
+            key = self._key(helper, model)
             if self._loaded == key:
                 return
-            helper.call("whisper.load", params, LOAD_TIMEOUT)
+            if self._failed == key:
+                raise NativeError("unavailable", "the native model failed to load")
+            try:
+                helper.call("whisper.load", self._params(model), LOAD_TIMEOUT)
+            except NativeError as e:
+                if e.code in ("unavailable", "bad_request"):
+                    self._failed = key             # same helper, same files: it would fail again
+                raise
             self._loaded = key                     # a state change during the load bumped the generation: reload
             self.log(f"dictation native whisper: {model.name} loaded")
 
@@ -201,6 +223,8 @@ class NativeWhisper:
             try:
                 result = helper.call("whisper.transcribe", params, call_timeout(samples.size))
             except NativeError as e:
+                if e.code == "timeout":
+                    self.cancel()                  # don't let it go on computing next to the fallback
                 if e.code != "unavailable" or "no Whisper model" not in e.message:
                     raise
                 self._loaded = None                # the helper lost its model (restarted): load and try once more
@@ -222,11 +246,25 @@ class NativeWhisper:
 
     def _tmp(self) -> Path:
         if self._tmp_dir is not None:
-            return self._tmp_dir()
-        from ..core.paths import default_home
-        path = default_home() / "tmp"
-        path.mkdir(parents=True, exist_ok=True)
+            path = self._tmp_dir()
+        else:
+            from ..core.paths import default_home
+            path = default_home() / "tmp"
+            path.mkdir(parents=True, exist_ok=True)
+        if not self._swept:
+            self._swept = True
+            self._sweep(path)
         return path
+
+    @staticmethod
+    def _sweep(path: Path) -> None:
+        """Deletes temporary WAVs (dictated audio) a crash left behind."""
+        import time
+        limit = time.time() - STALE_WAV_SECONDS
+        for old in path.glob("whisper-*.wav"):
+            with contextlib.suppress(OSError):
+                if old.stat().st_mtime < limit:
+                    old.unlink()
 
 
 class NativeTranscriber:

@@ -266,7 +266,9 @@ def test_the_transcriber_uses_native_when_chosen_and_falls_back(native):
     native.helper.fail["whisper.transcribe"] = [NativeError("not_running")]
     assert asyncio.run(t.transcribe(data)).text == "from faster-whisper"
     native.helper.fail["whisper.transcribe"] = [NativeError("bad_request", "unsupported WAV file: x")]
-    with pytest.raises(RuntimeError, match="unsupported WAV"):
+    assert asyncio.run(t.transcribe(data)).text == "from faster-whisper"      # our own mistake: faster-whisper
+    native.helper.fail["whisper.transcribe"] = [NativeError("busy", "cancelled")]
+    with pytest.raises(RuntimeError, match="cancelled"):
         asyncio.run(t.transcribe(data))
     with pytest.raises(RuntimeError, match="too long"):
         asyncio.run(t.transcribe(b"RIFF" + b"\0" * (25 * 1024 * 1024)))
@@ -282,6 +284,14 @@ class FakeWorker:
         self.submitted = []
         self.status = SimpleNamespace(state="stopped", model="", device="", error="")
         self.usable = self.ready = False
+        self.started = threading.Event()
+
+    def start(self):
+        self.status.state = "starting"
+        self.started.set()
+
+    def restart(self, config=None):
+        self.start()
 
     def submit(self, *, audio=None, languages=None, preview=False, encoded=None):
         self.submitted.append((audio, languages, preview))
@@ -294,6 +304,7 @@ def service_with(tmp_path, native) -> DictationService:
     service = DictationService(state_dir=tmp_path / "state", cache_dir=tmp_path / "cache")
     service.update_settings(engine="native")
     service.native_whisper = native.nw
+    native.nw._on_change = service._refresh_plan        # as DictationService wires its own NativeWhisper
     service.worker = FakeWorker()
     service._languages = ["uz", "ru"]
     return service
@@ -323,7 +334,9 @@ def test_the_native_recognizer_falls_back_to_faster_whisper(tmp_path, native):
     recognizer.append(np.zeros(800, np.float32))
     assert recognizer.finish().result(10).text == "faster"
 
-    native.helper.ready = True                          # a cancelled or superseded job is not retried elsewhere
+    native.helper.ready = True                          # back (a new helper process: the failed load is forgotten)
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="ready"))
+    # a cancelled or superseded job is not retried elsewhere
     native.helper.fail["whisper.transcribe"] = [NativeError("busy", "cancelled")]
     recognizer = service._make_recognizer("native", 3)
     recognizer.append(np.zeros(800, np.float32))
@@ -338,3 +351,58 @@ def test_the_plan_and_status_name_the_native_engine(tmp_path, native):
     assert service.status.device == "cpu (native)"
     preview = service._native_preview(np.zeros(32_000, np.float32), ["en"]).result(10)
     assert preview.volatile == "Hello there" and native.helper.calls[-1][1]["preview"] is True
+
+
+def test_losing_the_helper_or_leaving_native_keeps_dictation_available(tmp_path, native):
+    service = service_with(tmp_path, native)
+    service._started = True                             # as after start() with native chosen: faster-whisper stopped
+    service._refresh_plan()
+    assert service.status.engine == "native" and not service.worker.started.is_set()
+
+    native.helper.ready = False                         # the helper goes away (crash, restart window, switched off)
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="restarting"))
+    assert service.status.engine == "native"            # still planned: the recognizer falls back per transcription
+    assert service.worker.started.wait(5)               # and faster-whisper is warming up for it
+
+    service.worker = FakeWorker()                       # leaving native with faster-whisper stopped
+    native.helper.ready = True
+    service.update_settings(engine="automatic")
+    assert service.status.engine == "whisper"
+    assert service.worker.started.wait(5)
+
+
+def test_a_failed_load_is_not_retried_until_something_changes(native):
+    native.helper.fail["whisper.load"] = [NativeError("unavailable", "cannot load the Whisper model")]
+    with pytest.raises(NativeError):
+        native.nw.transcribe(np.zeros(160, np.float32), ["en"])
+    assert "failed to load" in native.nw.reason()
+    with pytest.raises(NativeError):
+        native.nw.ensure_loaded()
+    assert native.helper.names() == ["whisper.load"]   # not asked again
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="ready"))
+    assert native.nw.usable()
+    native.nw.transcribe(np.zeros(160, np.float32), ["en"])
+    assert native.helper.names() == ["whisper.load", "whisper.load", "whisper.transcribe"]
+
+
+def test_a_gpu_setting_leaves_it_to_faster_whisper(native):
+    native.settings["device"] = "cuda"
+    assert native.nw.reason() == "the native engine runs on the CPU only"
+
+
+def test_a_timeout_cancels_the_helpers_job_before_falling_back(native):
+    native.helper.fail["whisper.transcribe"] = [NativeError("timeout", "no answer in time")]
+    with pytest.raises(NativeError):
+        native.nw.transcribe(np.zeros(160, np.float32), ["en"])
+    assert native.helper.calls[-1] == ("whisper.cancel", {})
+
+
+def test_temporary_wavs_left_by_a_crash_are_swept(native):
+    import os
+    old = native.tmp / "whisper-0123456789abcdef.wav"
+    fresh = native.tmp / "whisper-fedcba9876543210.wav"
+    old.write_bytes(b"x")
+    fresh.write_bytes(b"y")
+    os.utime(old, (1, 1))
+    native.nw.transcribe(np.zeros(160, np.float32), ["en"])
+    assert not old.exists() and fresh.exists()

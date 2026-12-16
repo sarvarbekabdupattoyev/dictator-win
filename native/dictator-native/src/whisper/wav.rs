@@ -60,7 +60,8 @@ pub fn read(bytes: &[u8], max_samples: usize) -> Result<Vec<f32>, WavError> {
                 _ => return Err(Unsupported("only 16-bit PCM or 32-bit float")),
             };
             let frame = width * usize::from(channels);
-            // A streaming writer may leave the size at 0 or u32::MAX: take what is there.
+            // A streaming writer may leave the size at 0 or u32::MAX: take what is there (so a truly empty data
+            // chunk followed by other chunks would read those as samples; Python never writes one).
             let available = bytes.len() - body;
             let size = if size == 0 || size > available { available } else { size };
             let frames = size / frame;
