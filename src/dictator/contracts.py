@@ -397,6 +397,7 @@ NATIVE_CAPABILITIES = ("hook", "audio", "whisper", "paste", "input", "uia")
 NativeState = Literal["off", "starting", "ready", "restarting", "failed"]
 NativeMode = Literal["auto", "on", "off"]
 NATIVE_STATE_EVENT = "native.state"   # local event (on(...)): the helper's state changed, data = NativeHelperStatus
+NATIVE_DROPPED_EVENT = "native.dropped"   # local event: events were dropped (queue full), data = {event name: count}
 
 
 class NativeError(Exception):
@@ -442,19 +443,34 @@ class NativeHelperLike(Protocol):
         ...
 
     def on(self, event: str, fn: Callable[[Any], None]) -> Callable[[], None]:
-        """Subscribe to a helper event (e.g. "hook.input") or NATIVE_STATE_EVENT; returns the unsubscribe function.
-        Callbacks run in order on one dispatch thread and must be quick (hop to your own thread for real work)."""
+        """Subscribe to a helper event (e.g. "hook.input"), NATIVE_STATE_EVENT or NATIVE_DROPPED_EVENT; returns the
+        unsubscribe function. Callbacks run in order on one dispatch thread and must be quick (hop to your own
+        thread for real work). Events are delivered in the helper's order, but on that thread: the answer to a
+        call() may arrive before the events the helper sent ahead of it. A subscriber that keeps state (pressed
+        keys) resyncs on NATIVE_DROPPED_EVENT and when the state event says the helper is ready again."""
         ...
 
     def on_restart(self, fn: Callable[[], None]) -> Callable[[], None]:
         """Run after an automatic restart (crash or hang), once the new helper said hello and before it is reported
-        ready: replay the state this capability had set (hook policy, audio device, loaded model) with call()."""
+        ready: replay the state this capability had set (hook policy, audio device, loaded model) with call().
+        use() is False meanwhile (not ready yet): call() directly. All callbacks together get 10 s; longer counts
+        as a hung helper. An exception is journaled and the helper still becomes ready, so a callback that can't
+        restore its state falls back to Python by itself. Not called on the first start, after retry() or after
+        stop()/start(): those come with NATIVE_STATE_EVENT (state "ready") like any change."""
         ...
 
     def status(self) -> NativeHelperStatus: ...
 
     def retry(self) -> None:
         """Start again after `failed` (Settings' Retry): the crash count starts over."""
+        ...
+
+    def switches(self) -> dict[str, Any]:
+        """The user's switches for Settings: {"enabled": bool, "capabilities": {capability: auto|on|off}}."""
+        ...
+
+    def configure(self, *, enabled: bool | None = None, **modes: str) -> None:
+        """Change the switches (Settings) and start or stop the helper to match; ValueError for unknown names."""
         ...
 
 

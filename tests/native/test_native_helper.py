@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from dictator.contracts import NATIVE_STATE_EVENT, NativeError, NativeHelperLike
+from dictator.contracts import NATIVE_DROPPED_EVENT, NATIVE_STATE_EVENT, NativeError, NativeHelperLike
 from dictator.native import helper as helper_mod
 from dictator.native import install
 from dictator.native.helper import NativeHelper, Timings
@@ -21,7 +21,8 @@ from dictator.native.settings import SettingsStore
 from .proc import alive
 
 FAKE = Path(__file__).with_name("fake_helper.py")
-FAST = Timings(hello=10.0, ping_interval=0.3, ping_timeout=1.0, missed_pings=2, backoff_first=0.05,
+# quick pings and restarts; a pong may take 3 s (a busy machine running the whole suite must not look hung)
+FAST = Timings(hello=10.0, ping_interval=0.3, ping_timeout=3.0, missed_pings=2, backoff_first=0.05,
                backoff_max=0.2, crash_window=60.0, crash_limit=4, stop_grace=1.0)
 
 
@@ -279,7 +280,7 @@ def test_killing_the_helper_by_hand_restarts_it_and_replays_state(rig):
     caught: list[NativeError] = []
     waiter = threading.Thread(target=lambda: _catch(caught, h.call, "test.sleep", {"ms": 10_000}, 20))
     waiter.start()
-    time.sleep(0.2)
+    wait_for(lambda: h._pending, what="the call in flight")
     started = time.monotonic()
     os.kill(pid, signal.SIGTERM)                      # TerminateProcess
     waiter.join(5)
@@ -313,7 +314,8 @@ def test_crash_after_n_requests_restarts_and_recovers(rig):
 
 
 def test_a_hung_helper_is_killed_and_restarted(rig):
-    h = rig.make(*state_dir(rig), "--faulty", "1")
+    t = Timings(hello=10.0, ping_interval=0.3, ping_timeout=0.5, backoff_first=0.05, backoff_max=0.2)
+    h = rig.make(*state_dir(rig), "--faulty", "1", timings=t)
     h.start()
     assert h.wait_ready(15)
     pid = h.call("test.pid")["pid"]
@@ -463,3 +465,112 @@ def test_install_registers_the_helper_and_starts_nothing_while_disabled(tmp_path
         assert not (tmp_path / "home" / "state" / "native.json").exists() or not helper.settings.enabled
     finally:
         asyncio.run(harness.stop())
+
+
+# ----------------------------------------------------------------------------------------- stop/start races
+
+def test_stop_during_the_backoff_returns_at_once(rig):
+    t = Timings(hello=10.0, ping_interval=0.3, ping_timeout=3.0, backoff_first=20.0, backoff_max=30.0)
+    h = rig.make("--exit-after-hello-ms", "0", timings=t)
+    h.start()
+    wait_for(lambda: h.status().state == "restarting", what="the first crash")
+    started = time.monotonic()
+    h.stop()
+    assert time.monotonic() - started < 3 and h.status().state == "off"
+
+
+def test_start_never_blocks_and_a_start_stop_storm_settles(rig):
+    h = rig.make()
+    h.start()
+    assert h.wait_ready(15)
+    stopper = threading.Thread(target=h.stop)
+    stopper.start()
+    started = time.monotonic()
+    h.start()                                       # while the stop is in progress
+    assert time.monotonic() - started < 0.5
+    stopper.join(15)
+    assert h.wait_ready(15)
+    for _ in range(5):
+        h.start()
+        h.stop()
+        h.start()
+    assert h.wait_ready(15)
+    assert h.call("sys.ping") == {"pong": True} and h.status().state == "ready"
+    h.stop()
+    assert h.status().state == "off"
+
+
+def test_a_crash_settles_every_call_in_flight(rig):
+    h = rig.make()
+    h.start()
+    assert h.wait_ready(15)
+    pid = h.call("test.pid")["pid"]
+    errors: list[NativeError] = []
+    threads = [threading.Thread(target=_catch, args=(errors, h.call, "test.sleep", {"ms": 20_000}, 30))
+               for _ in range(20)]
+    for t in threads:
+        t.start()
+    wait_for(lambda: len(h._pending) >= 20, what="20 calls in flight")
+    os.kill(pid, signal.SIGTERM)
+    for t in threads:
+        t.join(5)
+    assert len(errors) == 20 and {e.code for e in errors} == {"not_running"}
+
+
+async def test_a_cancelled_acall_is_forgotten(rig):
+    h = rig.make()
+    h.start()
+    assert await asyncio.to_thread(h.wait_ready, 15)
+    task = asyncio.create_task(h.acall("test.sleep", {"ms": 5000}, timeout=30))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert all(p[0].cancelled() for p in h._pending.values()) and not h._pending
+
+
+def test_a_full_event_queue_drops_and_says_so(rig, monkeypatch):
+    monkeypatch.setattr(helper_mod, "EVENT_QUEUE", 5)
+    h = rig.make()
+    release = threading.Event()
+    got: list = []
+    dropped: list[dict] = []
+    h.on("test.ev", lambda d: (release.wait(10), got.append(d)))
+    h.on(NATIVE_DROPPED_EVENT, dropped.append)
+    h.start()
+    assert h.wait_ready(15)
+    h.call("test.emit", {"event": "test.ev", "data": 1, "count": 50})
+    h.call("sys.ping")
+    release.set()
+    lost = lambda: sum(d.get("test.ev", 0) for d in dropped)  # noqa: E731
+    wait_for(lambda: dropped and lost() + len(got) == 50, what="every event delivered or reported dropped")
+    assert lost() > 0 and len(got) >= 5
+    assert rig.journal("dropped a test.ev event")
+
+
+def test_a_replay_that_does_not_finish_counts_as_a_hang(rig):
+    t = Timings(hello=10.0, ping_interval=0.3, ping_timeout=3.0, backoff_first=0.05, backoff_max=0.2, replay=0.5)
+    h = rig.make(timings=t)
+    calls: list[int] = []
+
+    def slow_once() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(2)
+
+    h.on_restart(slow_once)
+    h.start()
+    assert h.wait_ready(15)
+    os.kill(h.call("test.pid")["pid"], signal.SIGTERM)
+    wait_for(lambda: h.status().restarts == 2 and h.status().state == "ready", what="two restarts")
+    assert len(calls) == 2 and rig.journal("replay did not finish")
+
+
+def test_switching_off_clears_failed_and_switching_on_tries_again(rig):
+    h = rig.make(*state_dir(rig), "--faulty", "4", "--exit-after-hello-ms", "0")
+    h.start()
+    wait_for(lambda: h.status().state == "failed", timeout=30, what="failed")
+    h.configure(enabled=False)
+    assert h.status().state == "off" and h.switches()["enabled"] is False
+    h.configure(enabled=True)
+    assert h.wait_ready(15)                         # launch 5 behaves

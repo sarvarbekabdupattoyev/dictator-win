@@ -61,7 +61,7 @@ class SettingsStore:
 
     def __init__(self, path: Path):
         self.path = path
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._settings: NativeSettings | None = None
 
     @property
@@ -78,8 +78,8 @@ class SettingsStore:
                 raise ValueError(f"unknown native capability: {cap!r}")
             if mode not in MODES:
                 raise ValueError(f"unknown mode {mode!r} (auto, on or off)")
-        current = self.settings
         with self._lock:
+            current = self.settings
             new = replace(current,
                           enabled=current.enabled if enabled is None else bool(enabled),
                           modes=MappingProxyType({**current.modes, **modes}))

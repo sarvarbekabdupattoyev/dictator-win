@@ -1,11 +1,14 @@
 """NativeHelper: starts, watches and restarts dictator-native.exe, and carries requests and events.
 
 Threads (all daemons):
-- `native-supervisor`: the lifecycle, one at a time: spawn → hello (5 s) → replay (after an automatic restart) →
-  ready → ping every 5 s; two missed pongs (3 s each) = hung → kill. An exit, hang or bad hello counts as a crash:
-  restart after 0.5, 1, 2, 4 … 30 s; 5 crashes within 2 minutes → `failed` until retry() (or the next app start).
+- `native-supervisor`: the lifecycle, one at a time: spawn → hello (5 s) → replay (after an automatic restart,
+  bounded) → ready → ping every 5 s; two missed pongs (3 s each) = hung → kill. An exit, hang, bad hello or a
+  replay that does not finish counts as a crash: restart after 0.5, 1, 2, 4 … 30 s; 5 crashes within 2 minutes →
+  `failed` until retry() (or the next app start).
 - per process: `native-reader` (stdout lines → futures and events), `native-writer` (the only stdin writer, fed by
-  a bounded queue, so a helper that stops reading never blocks a caller), `native-stderr` (logs → journal).
+  a bounded queue, so a helper that stops reading never blocks a caller), `native-stderr` (logs → journal); each
+  closes its own pipe. Every process gets its own KILL_ON_JOB_CLOSE job: closing it kills the process and anything
+  it started, and Windows closes it when Dictator ends, however it ends.
 - `native-events`: runs subscribers' callbacks in order, so a slow callback never delays responses or pings.
 
 Everything the helper writes is untrusted (protocol.parse_line); journal lines from it are bounded and rate-limited.
@@ -27,7 +30,13 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..contracts import NATIVE_CAPABILITIES, NATIVE_STATE_EVENT, NativeError, NativeHelperStatus
+from ..contracts import (
+    NATIVE_CAPABILITIES,
+    NATIVE_DROPPED_EVENT,
+    NATIVE_STATE_EVENT,
+    NativeError,
+    NativeHelperStatus,
+)
 from . import protocol
 from .job import KillOnCloseJob
 from .locate import Located, find_exe
@@ -35,7 +44,8 @@ from .settings import NativeSettings, SettingsStore
 
 CREATE_NO_WINDOW = 0x08000000           # console-subsystem exe: no console window flashes up
 WRITE_QUEUE = 1024                       # requests waiting for the writer thread (then calls fail with busy)
-EVENT_QUEUE = 10_000                     # events waiting for the dispatch thread (then events are dropped)
+EVENT_QUEUE = 10_000                     # events waiting for the dispatch thread (then events are dropped) ...
+EVENT_BYTES = 64 * 1024 * 1024           # ... or when the waiting events' lines add up to this
 STDERR_LINE = 8192                       # longest stderr line read at once; the journal keeps the first 400 chars
 
 # capability -> the hello features (helper namespaces) it needs
@@ -49,7 +59,8 @@ CAPABILITY_FEATURES: dict[str, tuple[str, ...]] = {
 }
 assert set(CAPABILITY_FEATURES) == set(NATIVE_CAPABILITIES)
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# C0/C1 controls (tab kept) and Unicode line/paragraph separators: a helper line can't fake journal lines
+_CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f  ]")
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,7 @@ class Timings:
     crash_window: float = 120.0
     crash_limit: int = 5           # this many crashes within crash_window = failed
     stop_grace: float = 1.0        # sys.shutdown answer, then the exit, each within this
+    replay: float = 10.0           # every on_restart callback together; longer = the new helper counts as hung
 
 
 class _Limited:
@@ -100,9 +112,10 @@ def _clean(text: str, limit: int = 400) -> str:
 
 @dataclass(eq=False)
 class _Proc:
-    """One helper process and the threads that serve its pipes."""
+    """One helper process, its job and the threads that serve its pipes."""
     popen: subprocess.Popen
     generation: int
+    job: KillOnCloseJob
     writes: queue.Queue = field(default_factory=lambda: queue.Queue(WRITE_QUEUE))
     hello_seen: threading.Event = field(default_factory=threading.Event)
     hello: protocol.Hello | None = None
@@ -145,9 +158,10 @@ class NativeHelper:
         self._subs: dict[str, list[Callable[[Any], None]]] = {}
         self._restart_fns: list[Callable[[], None]] = []
         self._events: queue.Queue = queue.Queue(EVENT_QUEUE)
+        self._event_bytes = 0
+        self._dropped: dict[str, int] = {}
         self._dispatcher: threading.Thread | None = None
 
-        self._job = KillOnCloseJob(log=self._log)
         self._log_stderr = _Limited(self._log, "helper log")
         self._log_protocol = _Limited(self._log, "protocol problem", count=20)
         self._log_events = _Limited(self._log, "event problem", count=20)
@@ -157,17 +171,19 @@ class NativeHelper:
     def settings(self) -> NativeSettings:
         return self._store.settings
 
+    def switches(self) -> dict[str, Any]:
+        return self._store.settings.to_json()
+
     def mode(self, capability: str) -> str:
         return self._store.settings.mode(capability)
 
-    def configure(self, *, enabled: bool | None = None, **modes: str) -> NativeSettings:
+    def configure(self, *, enabled: bool | None = None, **modes: str) -> None:
         """Change the switches (Settings); starts the helper when it is now wanted, stops it when it is not."""
         settings = self._store.update(enabled=enabled, **modes)
         if settings.wanted:
             self.start()
         else:
-            self.stop()
-        return settings
+            self.stop()                             # also turns `failed` into `off`: switching on again retries
 
     def use(self, capability: str, *, wait: float = 0.0) -> bool:
         if self.mode(capability) == "off":
@@ -179,27 +195,29 @@ class NativeHelper:
         if wait > 0:
             self.wait_ready(wait)
         with self._lock:
-            return self._state == "ready" and all(f in self._features for f in CAPABILITY_FEATURES[capability])
+            return (self._want and self._state == "ready"
+                    and all(f in self._features for f in CAPABILITY_FEATURES[capability]))
 
     # ----------------------------------------------------------------------------------------------- lifecycle
     def start(self) -> None:
-        """Start the helper in the background (no-op while it runs, or after `failed`: use retry())."""
-        with self._lock:
-            if self._closed or self._want or self._state == "failed":
-                return
-            old = self._supervisor
-        if old is not None and old is not threading.current_thread():
-            old.join(30)            # a stop() still finishing
+        """Start the helper in the background; never blocks. No-op while it runs, or after `failed` (retry())."""
         with self._lock:
             if self._closed or self._want or self._state == "failed":
                 return
             self._want = True
-            self._crashes.clear()
-            self._restarts = 0
-            self._error = ""
-            self._set_state("starting")
-            self._supervisor = threading.Thread(target=self._run, name="native-supervisor", daemon=True)
-            self._supervisor.start()
+            if self._supervisor is None:
+                self._begin_run()
+                self._supervisor = threading.Thread(target=self._run, name="native-supervisor", daemon=True)
+                self._supervisor.start()
+            # else the supervisor of a stop() in progress sees _want again: it keeps its helper when it had not
+            # noticed the stop yet, or begins a new run once that helper is gone (_run)
+
+    def _begin_run(self) -> None:
+        """Under the lock."""
+        self._crashes.clear()
+        self._restarts = 0
+        self._error = ""
+        self._set_state("starting")
 
     def retry(self) -> None:
         with self._lock:
@@ -209,25 +227,33 @@ class NativeHelper:
         self.start()
 
     def stop(self) -> None:
-        """Ask the helper to shut down (sys.shutdown, then stdin EOF, then kill) and wait for it."""
+        """Ask the helper to shut down (sys.shutdown, then stdin EOF, then kill) and wait for it (≤ ~6 s), or
+        until a start() from another thread supersedes this stop."""
         with self._cond:
             self._want = False
             self._cond.notify_all()
             supervisor = self._supervisor
-        if supervisor is not None and supervisor is not threading.current_thread():
-            supervisor.join(self.timings.stop_grace * 3 + 5)
+            if supervisor is not None and supervisor is not threading.current_thread():
+                deadline = time.monotonic() + self.timings.stop_grace * 2 + 8
+                while (self._supervisor is supervisor and not self._want
+                       and (left := deadline - time.monotonic()) > 0):
+                    self._cond.wait(left)
+            if self._state == "failed" and not self._want:
+                self._set_state("off")              # stop + start = a fresh try, as retry()
 
     def close(self) -> None:
-        """stop(), then end the dispatch thread and the job (app exit)."""
+        """stop(), then end the dispatch thread (app exit)."""
         self.stop()
         with self._lock:
             self._closed = True
             dispatcher, self._dispatcher = self._dispatcher, None
         if dispatcher is not None:
-            self._events.put(None)
+            try:
+                self._events.put_nowait(None)
+            except queue.Full:
+                pass                                # the dispatcher sees _closed after its current item
             if dispatcher is not threading.current_thread():
                 dispatcher.join(2)
-        self._job.close()
 
     def wait_ready(self, timeout: float | None = None) -> bool:
         """Wait until the helper is ready, failed or off; True when ready."""
@@ -313,33 +339,49 @@ class NativeHelper:
 
         return off
 
-    def _emit(self, name: str, data: Any) -> None:
+    def _emit(self, name: str, data: Any, size: int = 0) -> None:
         with self._lock:
             if not self._subs.get(name) or self._dispatcher is None:
                 return
-        try:
-            self._events.put_nowait((name, data))
-        except queue.Full:
-            self._log_events(f"event queue full: dropped a {name} event")
+            if self._event_bytes + size <= EVENT_BYTES:
+                try:
+                    self._events.put_nowait((name, data, size))
+                    self._event_bytes += size
+                    return
+                except queue.Full:
+                    pass
+            self._dropped[name] = self._dropped.get(name, 0) + 1
+        self._log_events(f"event queue full: dropped a {name} event")
 
     def _dispatch(self) -> None:
         while True:
             item = self._events.get()
             if item is None:
                 return
-            name, data = item
+            name, data, size = item
             with self._lock:
+                self._event_bytes -= size
                 fns = list(self._subs.get(name, []))
-            for fn in fns:
-                try:
-                    fn(data)
-                except Exception as e:  # noqa: BLE001 - one broken subscriber must not stop the others
-                    self._log_events(f"{name} subscriber {getattr(fn, '__qualname__', fn)} failed: "
-                                     f"{e.__class__.__name__}: {e}")
+            self._deliver(name, fns, data)
+            with self._lock:
+                if self._closed:
+                    return
+                dropped, self._dropped = self._dropped, {}
+                fns = list(self._subs.get(NATIVE_DROPPED_EVENT, []))
+            if dropped:
+                self._deliver(NATIVE_DROPPED_EVENT, fns, dict(dropped))
+
+    def _deliver(self, name: str, fns: list[Callable[[Any], None]], data: Any) -> None:
+        for fn in fns:
+            try:
+                fn(data)
+            except Exception as e:  # noqa: BLE001 - one broken subscriber must not stop the others
+                self._log_events(f"{name} subscriber {getattr(fn, '__qualname__', fn)} failed: "
+                                 f"{e.__class__.__name__}: {e}")
 
     # ------------------------------------------------------------------------------------------------- state
     def _set_state(self, state: str, error: str | None = None) -> None:
-        """Under self._lock."""
+        """Under self._lock. State changes are rare (a handful per run): journaling them here is fine."""
         changed = state != self._state or (error is not None and error != self._error)
         self._state = state
         if error is not None:
@@ -349,20 +391,32 @@ class NativeHelper:
             self._log(f"helper {state}" + (f": {self._error}" if self._error and state != "ready" else ""))
             self._emit(NATIVE_STATE_EVENT, self.status())
 
+    def _fail(self, reason: str) -> None:
+        """Under self._lock: `failed`, and this run is over."""
+        self._want = False
+        self._version, self._features = "", ()
+        self._set_state("failed", reason)
+
     # -------------------------------------------------------------------------------------------- supervisor
     def _run(self) -> None:
-        try:
-            self._supervise()
-        except Exception as e:  # noqa: BLE001 - never leave the state at starting/ready with no supervisor
+        while True:
+            try:
+                self._supervise()
+            except Exception as e:  # noqa: BLE001 - never leave the state at starting/ready with no supervisor
+                with self._lock:
+                    self._fail(f"supervisor error: {e.__class__.__name__}: {e}")
             with self._lock:
-                self._set_state("failed", f"supervisor error: {e.__class__.__name__}: {e}")
-        finally:
-            with self._lock:
-                self._want = False
                 self._proc = None
                 self._version, self._features = "", ()
+                if self._want and not self._closed and self._state != "failed":
+                    self._begin_run()           # start() came while this run was stopping: a new run
+                    continue
+                self._want = False
                 if self._state != "failed":
                     self._set_state("off")
+                self._supervisor = None
+                self._cond.notify_all()         # stop() waits for this
+                return
 
     def _supervise(self) -> None:
         was_ready = False           # an earlier process of this run was ready: capabilities may have state to replay
@@ -370,41 +424,36 @@ class NativeHelper:
             argv, cwd, problem = self._argv()
             if argv is None:
                 with self._lock:
-                    self._set_state("failed", problem)
+                    self._fail(problem)
                 return
             try:
                 proc = self._spawn(argv, cwd)
             except OSError as e:
                 with self._lock:
-                    self._set_state("failed", f"could not start the helper: {e.__class__.__name__}: {e}")
+                    self._fail(f"could not start the helper: {e.__class__.__name__}: {e}")
                 return
             outcome = self._handshake(proc)
+            if outcome == "ok":
+                hello = proc.hello
+                assert hello is not None
+                with self._lock:
+                    self._proc = proc
+                    self._version, self._features = hello.version, hello.features
+                if was_ready:
+                    outcome = self._replay(proc)
+            if outcome == "ok":
+                with self._lock:
+                    if not proc.dead and self._want:
+                        self._set_state("ready", "")
+                        was_ready = True
+                outcome = self._watch(proc)
             if outcome == "stop":
                 self._shutdown(proc)
                 return
             if outcome == "incompatible":
-                self._kill(proc, "the helper speaks another protocol")
+                self._kill(proc)
                 with self._lock:
-                    self._set_state("failed", str(proc.hello_error))
-                return
-            if outcome != "ok":
-                if not self._crashed(proc, outcome):
-                    return
-                continue
-            hello = proc.hello
-            assert hello is not None
-            with self._lock:
-                self._proc = proc
-                self._version, self._features = hello.version, hello.features
-            if was_ready:
-                self._replay()
-            with self._lock:
-                if not proc.dead and self._want:
-                    self._set_state("ready", "")
-                    was_ready = True
-            outcome = self._watch(proc)
-            if outcome == "stop":
-                self._shutdown(proc)
+                    self._fail(str(proc.hello_error))
                 return
             if not self._crashed(proc, outcome):
                 return
@@ -428,10 +477,11 @@ class NativeHelper:
         popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  cwd=cwd, env=env, close_fds=True,
                                  creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
-        self._job.add(popen.pid)
+        job = KillOnCloseJob(log=self._log)
+        job.add(popen.pid)
         with self._lock:
             self._generation += 1
-            proc = _Proc(popen=popen, generation=self._generation)
+            proc = _Proc(popen=popen, generation=self._generation, job=job)
         for name, target in (("reader", self._read_stdout), ("writer", self._write_stdin),
                              ("stderr", self._read_stderr)):
             t = threading.Thread(target=target, args=(proc,), name=f"native-{name}-{proc.generation}", daemon=True)
@@ -460,14 +510,37 @@ class NativeHelper:
             return self._exit_reason(proc, "before hello")
         return "ok"
 
-    def _replay(self) -> None:
+    def _replay(self, proc: _Proc) -> str:
+        """Run the on_restart callbacks on their own thread: ok | stop | <crash reason> (gone, or too slow)."""
         with self._lock:
             fns = list(self._restart_fns)
-        for fn in fns:
+        if not fns:
+            return "ok"
+        done = threading.Event()
+
+        def run() -> None:
             try:
-                fn()
-            except Exception as e:  # noqa: BLE001 - one capability's replay must not stop the others
-                self._log(f"replay {getattr(fn, '__qualname__', fn)} failed: {e.__class__.__name__}: {e}")
+                for fn in fns:
+                    try:
+                        fn()
+                    except Exception as e:  # noqa: BLE001 - one capability's replay must not stop the others
+                        self._log(f"replay {getattr(fn, '__qualname__', fn)} failed: {e.__class__.__name__}: {e}")
+            finally:
+                done.set()
+                self._wake()
+
+        threading.Thread(target=run, name=f"native-replay-{proc.generation}", daemon=True).start()
+        deadline = time.monotonic() + self.timings.replay
+        with self._cond:
+            while self._want and not proc.dead and not done.is_set() and (left := deadline - time.monotonic()) > 0:
+                self._cond.wait(left)
+            if not self._want:
+                return "stop"
+            if proc.dead:
+                return self._exit_reason(proc, "during replay")
+            if not done.is_set():
+                return f"the replay did not finish within {self.timings.replay:g} s"
+        return "ok"
 
     def _watch(self, proc: _Proc) -> str:
         """stop | <crash reason>, after pinging the ready helper every ping_interval."""
@@ -532,8 +605,7 @@ class NativeHelper:
             crashes = len(self._crashes)
             self._version, self._features = "", ()
             if crashes >= t.crash_limit:
-                self._set_state("failed", f"{reason} ({crashes} times within {t.crash_window:g} s)")
-                self._want = False
+                self._fail(f"{reason} ({crashes} times within {t.crash_window:g} s)")
                 return False
             if not self._want:
                 return False
@@ -545,8 +617,10 @@ class NativeHelper:
                 self._cond.wait(left)
             return self._want
 
-    def _kill(self, proc: _Proc, reason: str) -> None:
+    def _kill(self, proc: _Proc, reason: str = "the native helper stopped") -> None:
+        """Kill the process and anything it started (its job), fail its calls, let its threads end."""
         with self._lock:
+            proc.dead = True
             if self._proc is proc:
                 self._proc = None
         if proc.popen.poll() is None:
@@ -554,11 +628,22 @@ class NativeHelper:
                 proc.popen.kill()
             except OSError:
                 pass
+        proc.job.close()
         try:
-            proc.popen.wait(5)
+            proc.popen.wait(2)
         except subprocess.TimeoutExpired:
+            self._log("the helper did not go away after kill")
+        self._fail_pending(proc, reason)
+        try:
+            proc.writes.put_nowait(None)
+        except queue.Full:
             pass
-        self._end(proc, reason)
+        # Each thread closes its own pipe when it ends (closing a pipe another thread is blocked on would block
+        # here); after the kill they end at once, so this waits only briefly, 2 s for all of them together.
+        deadline = time.monotonic() + 2
+        for thread in proc.threads:
+            if thread is not threading.current_thread():
+                thread.join(max(0.0, deadline - time.monotonic()))
 
     def _shutdown(self, proc: _Proc) -> None:
         """Polite stop: sys.shutdown, stdin EOF, then kill after stop_grace."""
@@ -576,27 +661,7 @@ class NativeHelper:
             proc.popen.wait(grace)
         except subprocess.TimeoutExpired:
             self._log("the helper did not exit after shutdown; killing it")
-        self._kill(proc, "the helper stopped")
-
-    def _end(self, proc: _Proc, reason: str) -> None:
-        with self._lock:
-            proc.dead = True
-            if self._proc is proc:
-                self._proc = None
-        self._fail_pending(proc, reason)
-        try:
-            proc.writes.put_nowait(None)
-        except queue.Full:
-            pass
-        for t in proc.threads:
-            if t is not threading.current_thread():
-                t.join(2)
-        for pipe in (proc.popen.stdin, proc.popen.stdout, proc.popen.stderr):
-            try:
-                if pipe is not None:
-                    pipe.close()
-            except OSError:
-                pass
+        self._kill(proc)
 
     # ------------------------------------------------------------------------------------------- pipe threads
     def _read_stdout(self, proc: _Proc) -> None:
@@ -633,7 +698,7 @@ class NativeHelper:
                 if isinstance(message, protocol.Response):
                     self._on_response(message)
                 else:
-                    self._on_event(message)
+                    self._on_event(message, len(raw))
         finally:
             with self._cond:
                 proc.dead = True
@@ -644,6 +709,7 @@ class NativeHelper:
                 self._cond.notify_all()
             proc.hello_seen.set()
             self._fail_pending(proc, "the native helper exited")
+            _close(stdout)
 
     def _violation(self, proc: _Proc, e: protocol.ProtocolViolation) -> None:
         if proc.hello is None and proc.hello_error is None:
@@ -680,7 +746,7 @@ class NativeHelper:
         else:
             _settle(future, error=NativeError(message.code, message.message))
 
-    def _on_event(self, message: protocol.Event) -> None:
+    def _on_event(self, message: protocol.Event, size: int) -> None:
         if message.name.startswith("native."):
             self._log_protocol(f"skipped a helper event with a reserved name: {message.name}")
             return
@@ -689,7 +755,7 @@ class NativeHelper:
             level = data.get("level") if isinstance(data.get("level"), str) else "info"
             text = data.get("message") if isinstance(data.get("message"), str) else ""
             self._log_stderr(f"helper {_clean(level, 10)}: {_clean(text)}")
-        self._emit(message.name, message.data)
+        self._emit(message.name, message.data, size)
 
     def _write_stdin(self, proc: _Proc) -> None:
         stdin = proc.popen.stdin
@@ -704,26 +770,34 @@ class NativeHelper:
                 except (OSError, ValueError):
                     break           # the helper is gone; the reader sees EOF
         finally:
-            try:
-                stdin.close()
-            except OSError:
-                pass
+            _close(stdin)
 
     def _read_stderr(self, proc: _Proc) -> None:
         """Drain stderr all the time (a full pipe would stall the helper); journal it, bounded."""
         stderr = proc.popen.stderr
-        while True:
-            try:
-                raw = stderr.readline(STDERR_LINE)
-            except (OSError, ValueError):
-                return
-            if not raw:
-                return
-            if not raw.endswith(b"\n") and len(raw) >= STDERR_LINE and not _skip_line(stderr):
-                return
-            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            if text.strip():
-                self._log_stderr(f"helper: {_clean(text)}")
+        try:
+            while True:
+                try:
+                    raw = stderr.readline(STDERR_LINE)
+                except (OSError, ValueError):
+                    return
+                if not raw:
+                    return
+                if not raw.endswith(b"\n") and len(raw) >= STDERR_LINE and not _skip_line(stderr):
+                    return
+                text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text.strip():
+                    self._log_stderr(f"helper: {_clean(text)}")
+        finally:
+            _close(stderr)
+
+
+def _close(pipe: Any) -> None:
+    try:
+        if pipe is not None:
+            pipe.close()
+    except (OSError, ValueError):
+        pass
 
 
 def _skip_line(stream: Any) -> bool:

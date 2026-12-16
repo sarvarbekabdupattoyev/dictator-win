@@ -80,7 +80,7 @@ def test_the_supervisor_puts_its_helper_in_the_job(tmp_path):
         assert process
         try:
             result = wintypes.BOOL()
-            assert k.IsProcessInJob(process, h._job._handle, ctypes.byref(result))
+            assert k.IsProcessInJob(process, h._proc.job._handle, ctypes.byref(result))
             assert result.value
         finally:
             k.CloseHandle(process)

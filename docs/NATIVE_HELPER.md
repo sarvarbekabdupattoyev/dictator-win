@@ -51,7 +51,10 @@ dictator-app (Python)                                   dictator-native.exe (Rus
   executable or another protocol major is `failed` at once (restarting the same exe cannot help).
 - After an automatic restart the supervisor replays state (hook policy, audio device, loaded model) through the
   `on_restart` callbacks capabilities registered: they run after the new helper's `hello` and before it is
-  reported `ready`, so `use()` says no until the replay is done.
+  reported `ready`, so `use()` says no until the replay is done. All callbacks together get 10 s; a replay that
+  does not finish counts as a hung helper. A failing callback is journaled and the helper still becomes ready (the
+  capability falls back by itself). The first start, `retry()` and switching off and on again are no replay:
+  capabilities see them as a `native.state` event with state `ready`.
 
 ## Protocol v1 (JSON Lines)
 
@@ -133,20 +136,28 @@ benchmark (task T09) shows faster at equal quality on this device; the result is
   `contracts.NativeError(code, message)`: the helper's codes, plus local `not_running` (no process, or it exited
   while the call waited), `timeout`, `busy` (1024 requests queued), `bad_request` (a request that cannot be sent:
   not JSON, params not an object, over 4 MiB). Any error = fall back for this one operation.
-- `on(event, fn)` → unsubscribe; callbacks run in order on one `native-events` thread (bounded queue, 10 000; a
-  full queue drops events and journals it) and must be quick. `native.state` (`contracts.NATIVE_STATE_EVENT`) is
-  local: the helper's state changed (data = `NativeHelperStatus`); helper events with a `native.` name are dropped.
+- `on(event, fn)` → unsubscribe; callbacks run in order on one `native-events` thread and must be quick. The queue
+  holds 10 000 events or 64 MiB of their lines; beyond that events are dropped, journaled, and reported to
+  subscribers of `native.dropped` (`contracts.NATIVE_DROPPED_EVENT`, data = {event: count}) so a stateful adapter
+  (pressed keys) can resync. `native.state` (`contracts.NATIVE_STATE_EVENT`) is local too: the helper's state
+  changed (data = `NativeHelperStatus`); helper events with a `native.` name are dropped. Events keep the helper's
+  order among themselves, but a call's answer is resolved on the reader thread, so it may arrive before events the
+  helper sent ahead of it.
 - `on_restart(fn)` (replay, see above), `status()` → `NativeHelperStatus` (state off | starting | ready |
   restarting | failed, version, features, last error, restarts, exe), `retry()` after `failed`.
-- `configure(enabled=..., hook=...)` and `settings` for the Settings page (T10); `start()`, `stop()`, `close()`.
+- `switches()` and `configure(enabled=..., hook=...)` for the Settings page (T10). Switching off stops the helper
+  (and turns `failed` into `off`), switching on starts it. `start()` never blocks; `stop()` waits up to ~6 s (or
+  until a `start()` from another thread supersedes it); `close()` at app exit.
 
 Threads: `native-supervisor` (lifecycle, pings), per process `native-reader` (stdout → futures / events),
 `native-writer` (the only stdin writer, bounded queue: a helper that stops reading never blocks a caller) and
 `native-stderr` (drained all the time → journal category `native`, control characters removed, 400 chars a line,
 50 lines a minute). Every line from the helper is parsed as untrusted input (`dictator.native.protocol`); unreadable
 lines after `hello` are skipped and journaled (rate-limited), a null-id `bad_request` is journaled as a client bug.
-The child is started with `CREATE_NO_WINDOW` and put in a `KILL_ON_JOB_CLOSE` Job Object (ctypes); stop is
-`sys.shutdown`, then stdin EOF, then kill after 1 s.
+The child is started with `CREATE_NO_WINDOW` and put in its own `KILL_ON_JOB_CLOSE` Job Object (ctypes, one per
+process): closing it on a kill or restart also ends anything the helper started, and Windows closes it when Dictator
+ends however it ends. Each pipe thread closes its own pipe. Stop is `sys.shutdown`, then stdin EOF, then kill after
+1 s.
 
 ## Build and ship
 
