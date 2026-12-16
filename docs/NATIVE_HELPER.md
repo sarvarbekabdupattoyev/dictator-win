@@ -37,16 +37,21 @@ dictator-app (Python)                                   dictator-native.exe (Rus
    journal (redacted)         <--stderr text logs ---    hook thread | audio thread | whisper thread | uia (COM) thread
 ```
 
-- One helper per app. Started by the supervisor in `dictator.native` on the first capability that needs it.
+- One helper per app. Started by the supervisor in `dictator.native` at app start when it is switched on (and a
+  capability is not `off`), or by the first `use()` of a capability that wants it.
 - The child is put in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so it dies with the app. It also
   exits within 1 s when stdin reaches EOF and on `sys.shutdown`.
 - Executable lookup (never `PATH`): `DICTATOR_NATIVE_EXE` (absolute path, dev only), then `{app}\bin\
   dictator-native.exe` next to the installed runtime, then `native/target/release/dictator-native.exe` in a
   source checkout.
 - Health: `hello` within 5 s of start; `sys.ping` every 5 s; two missed pongs (3 s each) = hung → kill, restart.
-- Restart: backoff 0.5, 1, 2, 4 … 30 s. More than 5 crashes in 2 minutes → state `failed`: every capability falls
-  back to its Python implementation, Settings shows it, the user can retry; the next app start retries too.
-- After a restart the supervisor replays state: hook policy, audio device, loaded model.
+- Restart: backoff 0.5, 1, 2, 4 … 30 s (doubling with each crash in the window). An exit, a hang, no `hello` in
+  5 s or a malformed `hello` is a crash; 5 crashes within 2 minutes → state `failed`: every capability falls back
+  to its Python implementation, Settings shows it, the user can retry; the next app start retries too. A missing
+  executable or another protocol major is `failed` at once (restarting the same exe cannot help).
+- After an automatic restart the supervisor replays state (hook policy, audio device, loaded model) through the
+  `on_restart` callbacks capabilities registered: they run after the new helper's `hello` and before it is
+  reported `ready`, so `use()` says no until the replay is done.
 
 ## Protocol v1 (JSON Lines)
 
@@ -105,13 +110,43 @@ drop is reported in `sys.log`).
 
 ## Rollout and fallback
 
-Config block `native` (owned by `dictator.native`): `enabled` (off until the last task turns it on) and one switch
-per capability — `hook`, `audio`, `whisper`, `paste`, `input`, `uia` — each `auto | on | off`. `auto` = native when
-the helper is healthy and lists the feature in `hello`, else the existing Python code. The Python implementations
-stay as the fallback; nothing is deleted in this project.
+Switches in `state/native.json` (owned by `dictator.native`; not a `config.json` block, which belongs to `core`, so
+the area edits only its own file — like `state/dictation.json`): `enabled` (off until the last task turns it on) and
+one switch per capability — `hook`, `audio`, `whisper`, `paste`, `input`, `uia` — each `auto | on | off`. `auto` and
+`on` = native when the helper is ready and lists the capability's features in `hello`, else the existing Python
+code; `auto` leaves room for a capability's own extra rule (Whisper: the benchmark), `on` asks for the helper
+whenever it can be used. Features per capability: `hook` → `hook`, `audio` → `audio`, `whisper` → `whisper`,
+`paste` → `clipboard` + `input` + `window`, `input` → `input`, `uia` → `uia` (`dictator.native.CAPABILITY_FEATURES`).
+The Python implementations stay as the fallback; nothing is deleted in this project.
 
 Whisper: new engine kind `native` in `engine_plan.py`. faster-whisper stays. `automatic` picks the engine the
 benchmark (task T09) shows faster at equal quality on this device; the result is stored, not guessed.
+
+## Python side (`dictator.native`)
+
+`install(harness)` puts a `NativeHelper` at `harness.components["native"]`; other areas use it only through
+`contracts.NativeHelperLike` (no imports of `dictator.native`):
+
+- `use(capability, wait=0)` → bool, asked each time a capability chooses; starts a wanted helper that is `off`.
+- `mode(capability)` → `auto | on | off` (`off` everywhere while `enabled` is off).
+- `call(method, params, timeout)` (any thread) / `acall(...)` (asyncio, never blocks the loop) → `result`, or
+  `contracts.NativeError(code, message)`: the helper's codes, plus local `not_running` (no process, or it exited
+  while the call waited), `timeout`, `busy` (1024 requests queued), `bad_request` (a request that cannot be sent:
+  not JSON, params not an object, over 4 MiB). Any error = fall back for this one operation.
+- `on(event, fn)` → unsubscribe; callbacks run in order on one `native-events` thread (bounded queue, 10 000; a
+  full queue drops events and journals it) and must be quick. `native.state` (`contracts.NATIVE_STATE_EVENT`) is
+  local: the helper's state changed (data = `NativeHelperStatus`); helper events with a `native.` name are dropped.
+- `on_restart(fn)` (replay, see above), `status()` → `NativeHelperStatus` (state off | starting | ready |
+  restarting | failed, version, features, last error, restarts, exe), `retry()` after `failed`.
+- `configure(enabled=..., hook=...)` and `settings` for the Settings page (T10); `start()`, `stop()`, `close()`.
+
+Threads: `native-supervisor` (lifecycle, pings), per process `native-reader` (stdout → futures / events),
+`native-writer` (the only stdin writer, bounded queue: a helper that stops reading never blocks a caller) and
+`native-stderr` (drained all the time → journal category `native`, control characters removed, 400 chars a line,
+50 lines a minute). Every line from the helper is parsed as untrusted input (`dictator.native.protocol`); unreadable
+lines after `hello` are skipped and journaled (rate-limited), a null-id `bad_request` is journaled as a client bug.
+The child is started with `CREATE_NO_WINDOW` and put in a `KILL_ON_JOB_CLOSE` Job Object (ctypes); stop is
+`sys.shutdown`, then stdin EOF, then kill after 1 s.
 
 ## Build and ship
 
