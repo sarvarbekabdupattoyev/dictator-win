@@ -117,18 +117,12 @@ mod tests {
 
     #[test]
     fn a_longer_line_is_reported_and_skipped_then_reading_goes_on() {
-        assert_eq!(
-            lines(b"abcdef\nok\n", 5),
-            vec![Line::TooLong { len: 6 }, data("ok")]
-        );
+        assert_eq!(lines(b"abcdef\nok\n", 5), vec![Line::TooLong { len: 6 }, data("ok")]);
     }
 
     #[test]
     fn a_long_last_line_without_newline_is_still_too_long() {
-        assert_eq!(
-            lines(b"ok\n0123456789", 4),
-            vec![data("ok"), Line::TooLong { len: 10 }]
-        );
+        assert_eq!(lines(b"ok\n0123456789", 4), vec![data("ok"), Line::TooLong { len: 10 }]);
     }
 
     #[test]

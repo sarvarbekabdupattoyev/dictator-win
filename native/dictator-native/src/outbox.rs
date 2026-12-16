@@ -59,11 +59,7 @@ impl Outbox {
 }
 
 /// Starts the writer thread. `on_failure` runs once if writing fails (the reader of stdout is gone).
-pub(crate) fn spawn_writer<W, F>(
-    output: W,
-    rx: Receiver<Outgoing>,
-    on_failure: F,
-) -> std::io::Result<JoinHandle<()>>
+pub(crate) fn spawn_writer<W, F>(output: W, rx: Receiver<Outgoing>, on_failure: F) -> std::io::Result<JoinHandle<()>>
 where
     W: Write + Send + 'static,
     F: FnOnce() + Send + 'static,

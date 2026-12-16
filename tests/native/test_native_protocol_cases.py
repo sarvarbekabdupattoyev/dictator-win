@@ -50,6 +50,11 @@ def test_each_case_is_well_formed(case):
 
 
 def test_the_helper_version_is_the_app_version():
+    """A version bump changes pyproject.toml, native/Cargo.toml and native/Cargo.lock together (`cargo update -p
+    dictator-native` from native/ refreshes the lock); CI builds with --locked and fails on a stale lock."""
     app = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     native = tomllib.loads((ROOT / "native" / "Cargo.toml").read_text(encoding="utf-8"))
     assert native["workspace"]["package"]["version"] == app
+    lock = tomllib.loads((ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8"))
+    locked = [p["version"] for p in lock["package"] if p["name"] == "dictator-native"]
+    assert locked == [app]

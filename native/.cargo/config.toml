@@ -1,4 +1,8 @@
 # Link the C runtime statically on MSVC so the shipped dictator-native.exe needs no VC++ redistributable.
 # (The GNU target links msvcrt.dll, which every Windows has.)
+#
+# Cargo reads this file only when it runs with a working directory under native/ (not with --manifest-path from the
+# repo root), and a RUSTFLAGS environment variable replaces it. Release builds must run from native/;
+# tests/runtime_deps.rs fails if the exe imports a C runtime DLL.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

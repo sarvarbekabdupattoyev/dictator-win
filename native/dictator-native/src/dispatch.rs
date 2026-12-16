@@ -103,15 +103,13 @@ impl Registry {
             return;
         };
         match handler {
-            Handler::Sync(run) => {
-                match panic::catch_unwind(AssertUnwindSafe(|| run(ctx, params))) {
-                    Ok(outcome) => responder.reply(outcome),
-                    Err(_) => {
-                        log::error!("method `{method}` panicked");
-                        responder.err(MethodError::internal(PANICKED));
-                    }
+            Handler::Sync(run) => match panic::catch_unwind(AssertUnwindSafe(|| run(ctx, params))) {
+                Ok(outcome) => responder.reply(outcome),
+                Err(_) => {
+                    log::error!("method `{method}` panicked");
+                    responder.err(MethodError::internal(PANICKED));
                 }
-            }
+            },
             Handler::Deferred(run) => {
                 // On a panic the responder is dropped while unwinding and answers `internal` itself.
                 if panic::catch_unwind(AssertUnwindSafe(|| run(ctx, params, responder))).is_err() {
@@ -135,12 +133,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub(crate) fn new(
-        outbox: Outbox,
-        stopping: Arc<AtomicBool>,
-        exit: Sender<Exit>,
-        registry: &Registry,
-    ) -> Self {
+    pub(crate) fn new(outbox: Outbox, stopping: Arc<AtomicBool>, exit: Sender<Exit>, registry: &Registry) -> Self {
         Self {
             outbox,
             stopping,

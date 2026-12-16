@@ -10,12 +10,7 @@ set DICTATOR_NATIVE_LOG=off|error|warn|info|debug|trace to change the level.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => {}
         ["--version" | "-V"] => {
             return say(&format!(
@@ -32,6 +27,7 @@ fn main() -> ExitCode {
     }
 
     dictator_native::logging::init();
+    dictator_native::logging::install_panic_hook();
     log::info!(
         "dictator-native {} started (pid {})",
         dictator_native::VERSION,

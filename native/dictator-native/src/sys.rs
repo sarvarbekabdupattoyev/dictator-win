@@ -24,14 +24,13 @@ pub fn register(registry: &mut Registry) {
         Ok(info)
     });
     // Deferred so the answer is queued before the stop: Python sees the `ok`, then stdout closes.
-    registry.deferred(
-        "sys.shutdown",
-        |ctx, params, responder| match parse_params::<NoParams>(params) {
+    registry.deferred("sys.shutdown", |ctx, params, responder| {
+        match parse_params::<NoParams>(params) {
             Ok(NoParams {}) => {
                 responder.ok(json!({}));
                 ctx.request_shutdown();
             }
             Err(e) => responder.err(e),
-        },
-    );
+        }
+    });
 }

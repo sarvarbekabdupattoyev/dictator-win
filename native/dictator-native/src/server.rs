@@ -14,8 +14,9 @@ use crate::outbox::{self, Outbox};
 use crate::protocol::{self, MAX_LINE_BYTES, MethodError};
 use crate::sys;
 
-/// How long stopping may take to flush what is queued; the helper must be gone within 1 s.
-const STOP_BUDGET: Duration = Duration::from_millis(800);
+/// How long stopping may take to flush what is queued; the helper must be gone within 1 s, and process teardown
+/// needs the rest.
+const STOP_BUDGET: Duration = Duration::from_millis(500);
 
 /// Why serving ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +55,15 @@ where
     let (writer_done, writer_ended) = mpsc::channel::<()>();
     let on_write_failure = {
         let exit_tx = exit_tx.clone();
+        // Captured by the writer thread, so it is dropped (and reports) if that thread panics.
+        let guard = ExitOnPanic {
+            exit: Exit::OutputFailed,
+            tx: exit_tx.clone(),
+        };
         move || {
             let _ = exit_tx.send(Exit::OutputFailed);
             drop(writer_done);
+            drop(guard);
         }
     };
     if let Err(e) = outbox::spawn_writer(output, line_rx, on_write_failure) {
@@ -65,17 +72,17 @@ where
     }
 
     let stopping = Arc::new(AtomicBool::new(false));
-    let ctx = Ctx::new(
-        outbox.clone(),
-        Arc::clone(&stopping),
-        exit_tx.clone(),
-        &registry,
-    );
+    let ctx = Ctx::new(outbox.clone(), Arc::clone(&stopping), exit_tx.clone(), &registry);
     outbox.event("hello", &sys::hello(ctx.features()));
 
     let reader = thread::Builder::new().name("reader".into()).spawn({
         let ctx = ctx.clone();
+        let guard = ExitOnPanic {
+            exit: Exit::InputFailed,
+            tx: exit_tx.clone(),
+        };
         move || {
+            let _guard = guard;
             if let Some(exit) = read_requests(input, &registry, &ctx) {
                 let _ = exit_tx.send(exit);
             }
@@ -115,25 +122,35 @@ fn read_requests<R: BufRead>(input: R, registry: &Registry, ctx: &Ctx) -> Option
         }
         match line {
             Line::TooLong { len } => {
-                let error = MethodError::bad_request(format!(
-                    "the line has {len} bytes; the limit is {MAX_LINE_BYTES}"
-                ));
+                let error =
+                    MethodError::bad_request(format!("the line has {len} bytes; the limit is {MAX_LINE_BYTES}"));
                 ctx.outbox().line(protocol::response(None, &Err(error)));
             }
             Line::Data(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {} // blank lines are ignored
             Line::Data(bytes) => match protocol::parse_request(&bytes) {
                 Ok(request) => registry.dispatch(ctx, request),
                 Err(rejected) => {
-                    // Never log the line itself: it can carry the user's text.
-                    log::warn!(
-                        "rejected a {}-byte line: {}",
-                        bytes.len(),
-                        rejected.error.message
-                    );
-                    ctx.outbox()
-                        .line(protocol::response(rejected.id, &Err(rejected.error)));
+                    // Never log the line itself: it can carry the user's text. Debug only: the client gets the
+                    // error, and a flood of bad lines must not fill stderr.
+                    log::debug!("rejected a {}-byte line: {}", bytes.len(), rejected.error.message);
+                    ctx.outbox().line(protocol::response(rejected.id, &Err(rejected.error)));
                 }
             },
+        }
+    }
+}
+
+/// Reports `exit` when dropped during a panic. The reader and writer threads each own one, so a bug outside any
+/// method (which `catch_unwind` in the dispatcher does not cover) ends serving instead of leaving `serve` waiting.
+struct ExitOnPanic {
+    exit: Exit,
+    tx: mpsc::Sender<Exit>,
+}
+
+impl Drop for ExitOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let _ = self.tx.send(self.exit);
         }
     }
 }
@@ -144,18 +161,14 @@ fn stop_writer(outbox: &Outbox, writer_ended: &mpsc::Receiver<()>) {
     loop {
         match outbox.try_stop() {
             Ok(()) | Err(TrySendError::Disconnected(())) => break,
-            Err(TrySendError::Full(())) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(2))
-            }
+            Err(TrySendError::Full(())) if Instant::now() < deadline => thread::sleep(Duration::from_millis(2)),
             Err(TrySendError::Full(())) => {
                 log::warn!("stdout is not being read; stopping without flushing");
                 return;
             }
         }
     }
-    if writer_ended.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        == Err(RecvTimeoutError::Timeout)
-    {
+    if writer_ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) {
         log::warn!("the writer did not finish in time");
     }
 }
@@ -189,9 +202,7 @@ mod tests {
                 text.is_empty() || text.ends_with('\n'),
                 "output must end in a newline: {text:?}"
             );
-            text.lines()
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect()
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
         }
     }
 
@@ -246,9 +257,7 @@ mod tests {
         let messages = out.messages();
         assert_eq!(
             messages,
-            vec![
-                json!({"event": "hello", "data": {"protocol": 1, "version": crate::VERSION, "features": ["sys"]}})
-            ]
+            vec![json!({"event": "hello", "data": {"protocol": 1, "version": crate::VERSION, "features": ["sys"]}})]
         );
     }
 
@@ -311,14 +320,8 @@ mod tests {
                      {\"id\":3,\"method\":\"sys.ping\"}\n";
         let (exit, messages) = run(input);
         assert_eq!(exit, Exit::InputClosed);
-        assert_eq!(
-            (messages[0]["id"].clone(), code(&messages[0])),
-            (json!(1), "internal")
-        );
-        assert_eq!(
-            (messages[1]["id"].clone(), code(&messages[1])),
-            (json!(2), "internal")
-        );
+        assert_eq!((messages[0]["id"].clone(), code(&messages[0])), (json!(1), "internal"));
+        assert_eq!((messages[1]["id"].clone(), code(&messages[1])), (json!(2), "internal"));
         assert_eq!(messages[2], ok(3, json!({"pong": true})));
     }
 
@@ -333,25 +336,18 @@ mod tests {
         });
         tx.write_all(b"{\"id\":1,\"method\":\"test.echo_later\",\"params\":{\"n\":5}}\n")
             .unwrap();
-        tx.write_all(b"{\"id\":2,\"method\":\"sys.ping\"}\n")
-            .unwrap();
+        tx.write_all(b"{\"id\":2,\"method\":\"sys.ping\"}\n").unwrap();
         thread::sleep(Duration::from_millis(200));
         drop(tx);
         assert_eq!(server.join().unwrap(), Exit::InputClosed);
         let messages = out.messages();
-        assert_eq!(
-            &messages[1..],
-            &[ok(2, json!({"pong": true})), ok(1, json!({"n": 5}))]
-        );
+        assert_eq!(&messages[1..], &[ok(2, json!({"pong": true})), ok(1, json!({"n": 5}))]);
     }
 
     #[test]
     fn a_deferred_method_that_never_answers_gets_internal() {
         let (_, messages) = run("{\"id\":6,\"method\":\"test.forget\"}\n");
-        assert_eq!(
-            (messages[0]["id"].clone(), code(&messages[0])),
-            (json!(6), "internal")
-        );
+        assert_eq!((messages[0]["id"].clone(), code(&messages[0])), (json!(6), "internal"));
     }
 
     #[test]
@@ -375,17 +371,12 @@ mod tests {
     fn shutdown_from_another_thread_ends_serving_while_the_reader_waits_for_input() {
         let out = Captured::default();
         let (rx, mut tx) = std::io::pipe().unwrap();
-        tx.write_all(b"{\"id\":1,\"method\":\"test.stop_later\"}\n")
-            .unwrap();
+        tx.write_all(b"{\"id\":1,\"method\":\"test.stop_later\"}\n").unwrap();
         let started = Instant::now();
         // `tx` stays open: the reader is blocked on input when the shutdown comes.
         let exit = serve(std::io::BufReader::new(rx), out.clone(), registry());
         assert_eq!(exit, Exit::Shutdown);
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         assert_eq!(&out.messages()[1..], &[ok(1, json!({}))]);
         drop(tx);
     }
@@ -408,6 +399,91 @@ mod tests {
             Exit::OutputFailed
         );
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Runs `serve` on its own thread; `None` if it has not returned within `limit` (a hang).
+    fn serve_within<R, W>(input: R, output: W, limit: Duration) -> Option<Exit>
+    where
+        R: BufRead + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(serve(input, output, registry()));
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    #[test]
+    fn a_panic_while_reading_ends_serving_instead_of_hanging() {
+        struct PanickingInput;
+        impl std::io::Read for PanickingInput {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("reader bug")
+            }
+        }
+        impl BufRead for PanickingInput {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                panic!("reader bug")
+            }
+            fn consume(&mut self, _: usize) {}
+        }
+        let started = Instant::now();
+        assert_eq!(
+            serve_within(PanickingInput, Captured::default(), Duration::from_secs(3)),
+            Some(Exit::InputFailed)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_panic_while_writing_ends_serving_instead_of_hanging() {
+        struct PanickingOutput;
+        impl Write for PanickingOutput {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                panic!("writer bug")
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (rx, tx) = std::io::pipe().unwrap();
+        let started = Instant::now();
+        let exit = serve_within(std::io::BufReader::new(rx), PanickingOutput, Duration::from_secs(3));
+        assert_eq!(exit, Some(Exit::OutputFailed));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        drop(tx);
+    }
+
+    #[test]
+    fn stopping_with_a_stalled_stdout_still_ends_within_a_second() {
+        /// Accepts nothing, ever: a client that stopped reading stdout.
+        struct Stalled;
+        impl Write for Stalled {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // test.stop_later answers, then asks to stop 20 ms later; by then the pings have filled the queue and the
+        // reader is blocked on it.
+        let mut input = b"{\"id\":1,\"method\":\"test.stop_later\"}\n".to_vec();
+        for id in 2..(outbox::QUEUE_LINES as u64 + 50) {
+            input.extend_from_slice(format!("{{\"id\":{id},\"method\":\"sys.ping\"}}\n").as_bytes());
+        }
+        let (rx, mut tx) = std::io::pipe().unwrap();
+        thread::spawn(move || {
+            let _ = tx.write_all(&input);
+            thread::sleep(Duration::from_secs(5)); // keep stdin open: the stop must not depend on EOF
+        });
+        let started = Instant::now();
+        let exit = serve_within(std::io::BufReader::new(rx), Stalled, Duration::from_secs(3));
+        assert_eq!(exit, Some(Exit::Shutdown));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
     #[test]

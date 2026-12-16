@@ -22,21 +22,12 @@ fn load() -> (Value, Vec<Value>) {
     let text = std::fs::read_to_string(vectors_path()).expect("read protocol_cases.jsonl");
     let mut hello = None;
     let mut cases = Vec::new();
-    for (n, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let record: Value =
-            serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}", n + 1));
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let record: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}", n + 1));
         if let Some(shape) = record.get("hello") {
             hello = Some(shape.clone());
         } else {
-            assert!(
-                record["name"].is_string(),
-                "line {}: a case needs a name",
-                n + 1
-            );
+            assert!(record["name"].is_string(), "line {}: a case needs a name", n + 1);
             cases.push(record);
         }
     }
@@ -210,9 +201,7 @@ fn finish(
     case: &Value,
 ) -> Result<(), String> {
     let exited = wait_exit(&mut child, EXIT_WITHIN);
-    reader
-        .join()
-        .map_err(|_| "stdout reader failed".to_owned())?;
+    reader.join().map_err(|_| "stdout reader failed".to_owned())?;
     let stderr = log.join().unwrap_or_default();
     let messages: Vec<Value> = lines
         .try_iter()
@@ -253,11 +242,7 @@ fn shared_protocol_vectors_pass_against_the_exe() {
     assert!(cases.len() >= 10, "suspiciously few cases: {}", cases.len());
     let failures: Vec<String> = cases
         .iter()
-        .filter_map(|case| {
-            run_case(&hello, case)
-                .err()
-                .map(|e| format!("- {}: {e}", case["name"]))
-        })
+        .filter_map(|case| run_case(&hello, case).err().map(|e| format!("- {}: {e}", case["name"])))
         .collect();
     assert!(
         failures.is_empty(),
@@ -270,8 +255,7 @@ fn shared_protocol_vectors_pass_against_the_exe() {
 
 #[test]
 fn the_matcher_follows_the_readme_rules() {
-    let shape =
-        json!({"id": "$int", "ok": true, "error": {"code": "bad_request", "message": "$string"}});
+    let shape = json!({"id": "$int", "ok": true, "error": {"code": "bad_request", "message": "$string"}});
     assert!(
         matches(
             &shape,

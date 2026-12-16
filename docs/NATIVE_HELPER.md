@@ -66,6 +66,21 @@ after use).
   `busy`, `denied` (Windows refused, e.g. UIPI / elevated target), `locked` (desktop locked), `internal`.
 - First line from the helper: `{"event":"hello","data":{"protocol":1,"version":"x.y.z","features":[...]}}`.
   Python refuses a different protocol major and falls back.
+- Bad lines: a line the helper cannot read as a request (over 4 MiB, not UTF-8, not JSON, not an object, no positive
+  integer `id`) gets `bad_request` with `"id": null`; a readable `id` with a bad `method` or `params` gets
+  `bad_request` with that id. Python sends only lines it built itself and never one over 4 MiB, so a null-id
+  `bad_request` means a client bug: the supervisor logs it (it cannot fail one particular call). Blank lines are
+  ignored; `\r\n` is accepted. `params` may be omitted or `null`; a method refuses params it does not know.
+- `sys.ping` → `{"pong": true}`, answered on the reader thread, so a pong proves the reader is not stuck.
+  `sys.features` → the `hello` data plus `methods`. `sys.shutdown` → `{}`, then the helper stops reading, flushes
+  stdout and exits within 1 s (also on stdin EOF). Exit code 0 after EOF or `sys.shutdown`, 1 when stdin or stdout
+  broke, 2 for bad command-line arguments (`--version` and `--help` are the only ones).
+- Inside the helper a method is either *sync* (answers on the reader thread; must be quick) or *deferred* (answers
+  later from its own worker thread through a `Responder`; a responder dropped unanswered answers `internal`). A panic
+  in a method answers `internal` and the helper keeps serving; a panic in the reader or writer thread ends it.
+- stderr: one line per log message (`LEVEL [thread] target: message`, panics included), level from
+  `DICTATOR_NATIVE_LOG` (`off`…`trace`, default `info`). The supervisor must drain stderr continuously: a full stderr
+  pipe would stall the helper. Logs never carry user content (params, clipboard, dictated text, window titles).
 - Times (`at`, `from_time`, …) are nanoseconds on the QueryPerformanceCounter clock, the same clock as Python's
   `time.monotonic_ns()` on Windows, so hook and audio times compare directly with Python's.
 - Shared test vectors: `tests/native/protocol_cases.jsonl` — requests, expected responses and malformed lines.

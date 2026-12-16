@@ -85,11 +85,9 @@ pub fn parse_request(line: &[u8]) -> Result<Request, Rejected> {
         id: None,
         error: MethodError::bad_request(message),
     };
-    let text =
-        std::str::from_utf8(line).map_err(|_| unnamed("the line is not valid UTF-8".into()))?;
+    let text = std::str::from_utf8(line).map_err(|_| unnamed("the line is not valid UTF-8".into()))?;
     // serde_json stops at 128 levels of nesting, so a deeply nested line is an error, not a stack overflow.
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| unnamed(format!("invalid JSON: {e}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|e| unnamed(format!("invalid JSON: {e}")))?;
     let Value::Object(mut fields) = value else {
         return Err(unnamed("a request must be a JSON object".into()));
     };
@@ -129,16 +127,8 @@ pub fn response(id: Option<u64>, outcome: &Result<Value, MethodError>) -> String
         error: &'a MethodError,
     }
     let line = match outcome {
-        Ok(result) => serde_json::to_string(&Success {
-            id,
-            ok: true,
-            result,
-        }),
-        Err(error) => serde_json::to_string(&Failure {
-            id,
-            ok: false,
-            error,
-        }),
+        Ok(result) => serde_json::to_string(&Success { id, ok: true, result }),
+        Err(error) => serde_json::to_string(&Failure { id, ok: false, error }),
     };
     line.unwrap_or_else(|_| unserializable(id))
 }
@@ -152,17 +142,14 @@ pub fn event(name: &str, data: &Value) -> String {
     }
     serde_json::to_string(&Event { event: name, data }).unwrap_or_else(|_| {
         // Unreachable with string-keyed JSON values; kept so a writer never panics.
-        r#"{"event":"log","data":{"level":"error","message":"an event could not be serialized"}}"#
-            .to_owned()
+        r#"{"event":"log","data":{"level":"error","message":"an event could not be serialized"}}"#.to_owned()
     })
 }
 
 /// Serializing a `Value` with string keys cannot fail; this keeps the writer panic-free regardless.
 fn unserializable(id: Option<u64>) -> String {
     let id = id.map_or_else(|| "null".to_owned(), |id| id.to_string());
-    format!(
-        r#"{{"id":{id},"ok":false,"error":{{"code":"internal","message":"the result could not be serialized"}}}}"#
-    )
+    format!(r#"{{"id":{id},"ok":false,"error":{{"code":"internal","message":"the result could not be serialized"}}}}"#)
 }
 
 /// A method's params as a typed struct; a mismatch is a `bad_request`.
@@ -198,9 +185,7 @@ mod tests {
 
     #[test]
     fn parses_a_request_with_params() {
-        let request =
-            parse_request(br#"{"id":17,"method":"paste.press","params":{"app":"notepad.exe"}}"#)
-                .unwrap();
+        let request = parse_request(br#"{"id":17,"method":"paste.press","params":{"app":"notepad.exe"}}"#).unwrap();
         assert_eq!(
             request,
             Request {
@@ -232,15 +217,7 @@ mod tests {
         let not_utf8: &[u8] = b"{\"id\":1,\"method\":\"\xff\"}";
         let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
         let mut lines: Vec<Vec<u8>> = vec![not_utf8.to_vec()];
-        for text in [
-            "{not json",
-            "",
-            "[1,2]",
-            "42",
-            "\"sys.ping\"",
-            "null",
-            deep.as_str(),
-        ] {
+        for text in ["{not json", "", "[1,2]", "42", "\"sys.ping\"", "null", deep.as_str()] {
             lines.push(text.as_bytes().to_vec());
         }
         for line in lines {
@@ -252,15 +229,7 @@ mod tests {
 
     #[test]
     fn an_id_that_is_not_a_positive_integer_is_rejected_without_an_id() {
-        for id in [
-            "0",
-            "-3",
-            "1.5",
-            "\"7\"",
-            "null",
-            "true",
-            "18446744073709551616",
-        ] {
+        for id in ["0", "-3", "1.5", "\"7\"", "null", "true", "18446744073709551616"] {
             let r = rejected(&format!(r#"{{"id":{id},"method":"sys.ping"}}"#));
             assert_eq!(r.id, None, "id {id}");
             assert_eq!(r.error.code, ErrorCode::BadRequest);
@@ -318,13 +287,7 @@ mod tests {
             ErrorCode::Internal,
         ]
         .iter()
-        .map(|c| {
-            serde_json::to_value(c)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
+        .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
         assert_eq!(
             names,
@@ -344,11 +307,7 @@ mod tests {
     #[test]
     fn long_messages_are_capped_on_a_char_boundary() {
         let e = MethodError::internal("ж".repeat(10_000));
-        assert!(
-            e.message.len() <= MAX_MESSAGE_BYTES + "…".len(),
-            "{}",
-            e.message.len()
-        );
+        assert!(e.message.len() <= MAX_MESSAGE_BYTES + "…".len(), "{}", e.message.len());
         assert!(e.message.ends_with('…'));
         assert_eq!(MethodError::internal("short").message, "short");
     }
