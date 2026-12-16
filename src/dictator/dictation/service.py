@@ -331,7 +331,13 @@ class DictationService:
         assert self.driver is not None
         scheduler = self.driver.deps.schedule
         assert scheduler is not None
-        platform = WindowsPastePlatform(self._focus, lambda: hook.input_revision, scheduler)
+        helper = self.harness.components.get("native") if self.harness is not None else None
+        if helper is not None:      # asks helper.use("paste") per operation; the Python code is the fallback
+            from .paste_native import NativePastePlatform
+            platform: WindowsPastePlatform = NativePastePlatform(self._focus, lambda: hook.input_revision, scheduler,
+                                                                 helper, self.log)
+        else:
+            platform = WindowsPastePlatform(self._focus, lambda: hook.input_revision, scheduler)
         self._paster = Paster(platform, self._paste_options, self.log, self._notice)
         self.gesture = Gesture(self._settings.gesture_configuration, trigger_held=self._trigger_held(),
                                physical=_physical_keyboard())

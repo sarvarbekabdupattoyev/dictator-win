@@ -1313,8 +1313,52 @@ def _key(vk: int = 0, scan: int = 0, flags: int = 0) -> _INPUT:
                                                        dwExtraInfo=AGENT_INPUT_MARKER)))
 
 
+# The native helper (dictator.native) sends keys instead when the "input" switch allows it. winctl/__init__ gives us
+# a function returning the helper (or None); we ask `use("input")` on every call, and never import dictator.native.
+_native_source: Callable[[], Any] | None = None
+_NATIVE_FALLBACK = frozenset({"not_running", "busy", "unavailable", "unknown_method"})
+
+
+def set_native_source(source: Callable[[], Any] | None) -> None:
+    global _native_source
+    _native_source = source
+
+
+def _native_helper() -> Any | None:
+    source = _native_source
+    try:
+        helper = source() if source is not None else None
+        return helper if helper is not None and helper.use("input") else None
+    except Exception:  # noqa: BLE001 - a broken helper means "use the Python code"
+        return None
+
+
+def _native_call(helper: Any, method: str, params: dict[str, Any], timeout: float) -> bool:
+    """True when the helper did it; False when it could not take the call (nothing was sent: do it in Python);
+    DesktopError for every other failure (the keys may have been sent, so never send them again)."""
+    from ..contracts import NativeError
+    try:
+        helper.call(method, params, timeout=timeout)
+        return True
+    except NativeError as e:
+        if e.code in _NATIVE_FALLBACK:
+            return False
+        if e.code == "locked":
+            raise DesktopError(LOCKED_KEYBOARD, retry="safe") from e
+        if e.code == "denied":
+            raise DesktopError("Windows blocked the key input (a higher-privilege window may be in front)",
+                               retry="safe") from e
+        raise DesktopError(f"the key input did not complete ({e.code})") from e
+
+
 def send_chord(chord: str, guard: Callable[[], None] | None = None) -> None:
-    codes = parse_chord(chord)
+    codes = parse_chord(chord)       # the policy check stays here, in Python, before anything is sent
+    helper = _native_helper()
+    if helper is not None:
+        if guard is not None:
+            guard()
+        if _native_call(helper, "input.chord", {"chord": chord, "source": "agent"}, 3.0):
+            return
     keyup = 0x0002
     _send([_key(vk=c) for c in codes] + [_key(vk=c, flags=keyup) for c in reversed(codes)], guard)
 
@@ -1339,6 +1383,36 @@ def text_batches(text: str, limit: int = SEND_BATCH) -> list[list[_INPUT]]:
     return [b for b in batches if b]
 
 
+def text_pieces(text: str, limit: int = SEND_BATCH) -> list[str]:
+    """`text` cut where `text_batches` cuts it: pieces of at most `limit` key events that never split a character."""
+    pieces: list[str] = []
+    current: list[str] = []
+    events = 0
+    for ch in text.replace("\r\n", "\n"):
+        size = 2 if ch == "\n" else 2 * (len(ch.encode("utf-16-le")) // 2)
+        if current and events + size > limit:
+            pieces.append("".join(current))
+            current, events = [], 0
+        current.append(ch)
+        events += size
+    if current:
+        pieces.append("".join(current))
+    return pieces
+
+
 def send_text(text: str, guard: Callable[[], None] | None = None) -> None:
+    helper = _native_helper()
+    if helper is not None:
+        sent_any = False
+        for piece in text_pieces(text):
+            if guard is not None:
+                guard()         # before every batch: focus moving away stops the typing
+            if not _native_call(helper, "input.text", {"text": piece, "source": "agent"}, 5.0):
+                break
+            sent_any = True
+        else:
+            return
+        if sent_any:
+            raise DesktopError("the key input stopped halfway (the native helper went away)")
     for batch in text_batches(text):
         _send(batch, guard)         # the guard runs before every batch: focus moving away stops the typing

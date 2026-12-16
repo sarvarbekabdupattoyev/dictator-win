@@ -102,10 +102,21 @@ after use).
 | `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough, recorder), `modifiers`, `drop_stale_modifiers` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`) |
 | `audio` | `devices`, `start` (device), `stop`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_cancel`, `clip_save` (id → WAV path) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
 | `whisper` | `load` (model_path, device, threads), `status`, `transcribe` (clip id or WAV path, languages, preview), `cancel` | `whisper.status` |
-| `input` | `chord` (e.g. `ctrl+v`), `text` (batched like `uia.text_batches`) | — |
-| `clipboard` | `sequence`, `capture` (→ handle), `write` (text, transient), `restore` (handle), `release` (handle) | — |
-| `window` | `target` (foreground hwnd, pid, exe, elevated, class, title), `reactivate`, `input_revision`, `locked` | — |
+| `input` | `chord` (chord, `source` voice\|agent), `text` (text, `source`; batched like `uia.text_batches` / `paste_rules.typing_chunks`), `modifiers` (held, risky), `wait_modifiers` (limit_ms, poll_ms) | — |
+| `clipboard` | `sequence`, `capture` (→ `handle`, `concealed`, `slow`), `write` (text, transient), `restore` (handle), `release` (handle), `text` | — |
+| `window` | `target` (hwnd, pid, exe, elevated, class, title), `reactivate` (hwnd), `input_revision`, `locked` | — |
 | `uia` | `windows`, `running` (exe), `preceding_text`, `run` (command, args, stdin, target) — the `DesktopDriver` commands of `winctl/desktop.py` (OBSERVE + ACT) | — |
+
+Paste primitives (T03): `input.*` events carry a marker in `dwExtraInfo` chosen by `source` (`voice` = dictation's
+`VOICE`, `agent` = desktop control's `AGENT`, the default); `voice` text is dictation's typing (20 UTF-16 units per
+batch, a line break is Shift+Enter) and `agent` text is winctl's (200 events per batch, a line break is Enter). The
+helper refuses chords Python refuses (Windows key, Ctrl+Esc, Ctrl+Alt+Del, ...) with `bad_request` and types nothing
+while the session is locked (`locked`); the pinned-window guard stays in Python, which sends agent text one
+200-event piece per call. The clipboard lives on its own thread with a message-only window; a `capture` stays in the
+helper (at most 8 captures / 256 MiB, oldest dropped, `release` frees one) and a `concealed` one is never restored.
+`window.input_revision` counts the helper's own hook input and stays 0 until the hook (T04) runs there: the paster
+keeps using the Python hook's counter until then. `window.target` has no focused-element data (UI Automation).
+Python: `dictation.paste_native.NativePastePlatform` (per-operation fallback) and `winctl.uia.send_chord/send_text`.
 
 The hook decides swallowing **inside the callback** from the last `hook.set_policy` (it cannot wait for Python);
 events go to a bounded channel that never blocks the hook (when full, mouse events are dropped first, then the

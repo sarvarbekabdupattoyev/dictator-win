@@ -3,13 +3,17 @@
 //! It speaks protocol v1, JSON lines on stdin/stdout, to exactly one client: Dictator's Python supervisor.
 //! It is a hand, not a brain: policy decisions stay in Python. Logs go to stderr only.
 
+pub mod clipboard;
 pub mod dispatch;
 pub mod framing;
+pub mod input;
+pub mod keys;
 pub mod logging;
 pub mod outbox;
 pub mod protocol;
 pub mod server;
 pub mod sys;
+pub mod window;
 
 pub use dispatch::{Ctx, Registry, Responder};
 pub use protocol::{ErrorCode, MethodError};
@@ -22,5 +26,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn registry() -> Registry {
     let mut registry = Registry::new();
     sys::register(&mut registry);
+    input::register(&mut registry);
+    clipboard::register(&mut registry);
+    window::register(&mut registry);
     registry
 }
