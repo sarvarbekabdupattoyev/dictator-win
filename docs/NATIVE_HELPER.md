@@ -103,7 +103,7 @@ after use).
 | `sys` | `ping`, `clock`, `shutdown`, `features` | `hello`, `log` (warnings worth journaling) |
 | `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough), `modifiers`, `drop_stale_modifiers` (settle_ns), `status` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`), `hook.stopped` |
 | `audio` | `devices`, `start` (device, avoid_bluetooth), `stop`, `status`, `reset`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_expire` (now), `clip_cancel`, `clip_release`, `clip_save` (id, path, last_samples → WAV) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
-| `whisper` | `load` (model_path, device, threads), `status`, `transcribe` (clip id or WAV path, languages, preview), `cancel` | `whisper.status` |
+| `whisper` | `load` (model_path, device, threads, vad_model_path), `status`, `transcribe` (clip id + last_samples, or WAV path; languages, preview), `cancel` (id) | `whisper.status` |
 | `input` | `chord` (chord, `source` voice\|agent), `text` (text, `source`; batched like `uia.text_batches` / `paste_rules.typing_chunks`), `modifiers` (held, risky), `wait_modifiers` (limit_ms, poll_ms) | — |
 | `clipboard` | `sequence`, `capture` (→ `handle`, `concealed`, `slow`), `write` (text, transient), `restore` (handle), `release` (handle), `text` | — |
 | `window` | `target` (hwnd, pid, exe, elevated, class, title), `reactivate` (hwnd), `input_revision`, `locked` | — |
@@ -177,6 +177,29 @@ for a live preview). Python: `dictation.audio_native.AudioBackend` gives service
 with the surfaces of `Microphone` and `ClipRecorder`; every `open` asks `helper.use("audio")` and falls back to PortAudio
 on any error; a clip belongs to the implementation that began it.
 
+Whisper (T06): whisper.cpp 1.8.3 through `whisper-rs` 0.16 (cargo feature `whisper`, on by default), CPU only in
+this build (GPU: T09). One `whisper` thread owns the model; `whisper.load` answers once the model (and the optional
+Silero VAD model) is loaded and warmed up, and is a no-op for the options already loaded; `whisper.status` events
+say `loading`, `ready` or `failed`. `whisper.transcribe` follows `whisper_engine.py`: speech only through the VAD
+with faster-whisper's `vad_filter` options (threshold 0.5, min silence 2 s, pad 400 ms; segment times are mapped
+back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
+once, the best of the candidates wins, ties in the given order), `no_context` (= `condition_on_previous_text=False`),
+no timestamp tokens, greedy on the CPU and for previews. The answer has `text`, `language`, `confidence` (exp of the
+mean token log-probability), `segments` (start_ms, end_ms, text, no_speech), `candidates` (their probabilities),
+`beam` and `timings`. Audio: a clip of the `audio` namespace by id (kept or still recording, `last_samples` for a
+preview) or a 16 kHz mono/stereo 16-bit or float WAV at an absolute path (at most 15 minutes, else `bad_request`
+"The dictation is too long."). Jobs run one at a time; a preview still waiting is dropped when a newer transcription
+arrives, and a final one aborts a running preview (both answer `busy` "superseded by a newer transcription");
+`whisper.cancel` answers the cancelled ones `busy` "cancelled"; at most 8 wait. Flash attention is off: in this CPU
+build it halves the speed. The build targets the portable x86-64 baseline (`GGML_NATIVE=OFF`: AVX2, FMA, F16C, BMI2;
+`native/.cargo/config.toml`); on an older CPU the helper offers no `whisper` feature. whisper.cpp's own log lines
+are demoted (info → debug) and its debug lines dropped. Python: `dictation.whisper_native` — engine kind `native`
+(chosen explicitly; `automatic` is unchanged until T09), `NativeWhisper` (model from `dictation.ggml_models`:
+GGML files from the official whisper.cpp repository with pinned SHA-256, downloaded in the background next to the
+faster-whisper models, loaded lazily and again after a helper restart), the dictation recognizer and
+`NativeTranscriber`, both falling back to faster-whisper per transcription on `unavailable`, `not_running`,
+`timeout` or `internal`. Python sends the samples as a float WAV (DICTATOR_HOME\tmp, deleted after the call).
+
 ## Rollout and fallback
 
 Switches in `state/native.json` (owned by `dictator.native`; not a `config.json` block, which belongs to `core`, so
@@ -234,6 +257,14 @@ ends however it ends. Each pipe thread closes its own pipe. Stop is `sys.shutdow
   `wasapi` or `cpal`, `crossbeam-channel`, `thiserror`. `cargo audit` in CI.
 - Release: `release.yml` builds `dictator-native.exe` and the installer puts it in `{app}\bin`. The GGML Whisper
   model is downloaded by the installer's `fetch` step with a pinned SHA-256, into the same models folder as today.
+  (`python -m dictator.cli.installer fetch --ggml auto`; Setup does not pass `--ggml` yet: T10.)
+- whisper.cpp is compiled by `whisper-rs-sys` with CMake; its Rust bindings are generated by bindgen, which needs
+  libclang (on CI the runner's LLVM). Local GNU builds (no MSVC on the dev machine) also need, in the environment:
+  `LIBCLANG_PATH` (a MinGW LLVM's `bin`, which must also be on PATH for its DLLs), `CMAKE_GENERATOR=Ninja`,
+  `CMAKE_CXX_FLAGS='-ffunction-sections -fdata-sections -m64'` (replaces the MSVC-only `/utf-8` whisper-rs-sys adds)
+  and `CMAKE_PROJECT_INCLUDE=<repo>/native/mingw/whisper-mingw.cmake` (gives ggml's static libraries back the `lib`
+  prefix rustc looks for on the GNU target). The GNU exe then needs WinLibs' `libstdc++-6.dll`,
+  `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` on PATH; releases are MSVC with a static CRT.
 
 ## Tests
 

@@ -38,3 +38,10 @@ Each case runs in a **fresh helper process**:
 - anything else must be equal.
 
 Responses to deferred methods may come out of order; cases here only use methods that answer in order.
+
+## Fixtures
+
+- `fixtures/speech-en.wav`: "The quick brown fox jumps over the lazy dog." spoken by Windows' own SAPI voice
+  (Microsoft Zira, en-US), 16 kHz 16-bit mono, 3.3 s. Made offline with `System.Speech.Synthesis.SpeechSynthesizer`
+  (`SetOutputToWaveFile` with a 16 kHz / 16-bit / mono `SpeechAudioFormatInfo`). Used by `native/.../tests/whisper.rs`
+  and `test_native_whisper_real.py`.

@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from ..contracts import NativeError
 from . import clock, l10n
 from . import settings as settings_mod
 from .audio_core import Levels, wav_bytes
@@ -33,6 +34,7 @@ from .settings import DictationSettings, SettingsDelta
 from .shortcut import MODIFIER_KEYS, flags_for_keys
 from .text import shown_text
 from .whisper_engine import WhisperConfig, WhisperTranscriber, WhisperWorker, default_download_root
+from .whisper_native import FALLBACK_CODES, NativeTranscriber, NativeWhisper
 
 PREVIEW_WINDOW = 20 * 16_000            # previews re-transcribe at most the last 20 s
 SURVEYED = 3                            # DictationLanguageCandidates.surveyed
@@ -129,7 +131,15 @@ class DictationService:
         self.model = IndicatorModel()
         self.worker = WhisperWorker(self._whisper_config(), log=self.log)
         self.worker.on_status(lambda _s: self._refresh_plan())
-        self.transcriber = WhisperTranscriber(self.worker, lambda: candidate_languages(self.settings))
+        # Whisper in the native helper (engine choice "native"); faster-whisper stands in whenever it cannot run
+        self.native_whisper = NativeWhisper(self._native_helper, self.cache_dir,
+                                            lambda: (self._settings.whisper_model, self._settings.whisper_device),
+                                            log=self.log, warm=lambda: self._started and self._native_chosen(),
+                                            on_change=self._refresh_plan)
+        self.transcriber = NativeTranscriber(self.native_whisper,
+                                             WhisperTranscriber(self.worker, lambda: candidate_languages(self.settings)),
+                                             active=self._native_chosen,
+                                             default_languages=lambda: candidate_languages(self.settings), log=self.log)
         self.cleaner = Cleaner(None, self.log)
         self._started = False
         self._hook: Any = None
@@ -185,7 +195,10 @@ class DictationService:
             from .silencer import Silencer
             self._silencer = Silencer(self.state_dir / "dictation-silenced.json", self.log)
             self._silencer.recover()
-        self.worker.start()
+        if not self._native_chosen() or not self.native_whisper.usable():
+            self.worker.start()             # with the native engine chosen, faster-whisper starts when it is needed
+        if self._native_chosen():
+            self.native_whisper.prepare()   # download (verified) what is missing, load it warm
         self._build_driver()
         if sys.platform == "win32":
             self._start_windows()
@@ -284,6 +297,12 @@ class DictationService:
         s = self._settings
         return WhisperConfig(model=s.whisper_model, device=s.whisper_device,
                              download_root=default_download_root(self.cache_dir))
+
+    def _native_helper(self) -> Any:
+        return self.harness.components.get("native") if self.harness is not None else None
+
+    def _native_chosen(self) -> bool:
+        return self._settings.engine == "native"
 
     def _llm_client(self) -> Any:
         if self._llm is not None:
@@ -491,8 +510,33 @@ class DictationService:
     # ------------------------------------------------------------------ session deps
     def _make_recognizer(self, kind: str, id: int) -> Recognizer | None:
         languages = list(self._languages)
-        if kind == "whisper":
-            if not self.worker.usable and self.worker.status.state != "stopped":
+        if kind == "native":
+            def run_native(clip: np.ndarray) -> Future[Result]:
+                out: Future = Future()
+
+                def job() -> None:
+                    wanted = recognizer.detected_language and [recognizer.detected_language] or languages
+                    try:
+                        if not self.native_whisper.usable():
+                            raise NativeError("unavailable", self.native_whisper.reason() or "")
+                        reply = self.native_whisper.transcribe(clip, wanted)
+                    except NativeError as e:
+                        if e.code not in FALLBACK_CODES:
+                            out.set_result(failure(failed(e.message or e.code)))
+                            return
+                        self.log(f"dictation native whisper unavailable ({e.code}); using faster-whisper")
+                        inner = run(clip)               # the faster-whisper path below, same recognizer
+                        inner.add_done_callback(lambda f: out.set_result(f.result()))
+                        return
+                    except Exception as e:  # noqa: BLE001 - e.g. "The dictation is too long."
+                        out.set_result(failure(failed(str(e))))
+                        return
+                    recognizer.detected_language = reply.get("language") or None
+                    self._clean_then(reply.get("text", ""), out)
+                threading.Thread(target=job, name="dictation-native-whisper", daemon=True).start()
+                return out
+        if kind in ("whisper", "native"):
+            if kind == "whisper" and not self.worker.usable and self.worker.status.state != "stopped":
                 return None
 
             def run(clip: np.ndarray) -> Future[Result]:
@@ -518,7 +562,7 @@ class DictationService:
                     self._clean_then(text, out)
                 inner.add_done_callback(done)
                 return out
-            recognizer = BufferedRecognizer("whisper", run)
+            recognizer = BufferedRecognizer(kind, run_native if kind == "native" else run)
             return recognizer
         if kind == "external":
             transcribers = self._external_transcribers()
@@ -551,9 +595,13 @@ class DictationService:
         future.add_done_callback(lambda f: out.set_result(success(f.result() if not f.exception() else text)))
 
     def _preview(self, id: int, samples: np.ndarray) -> Future[TranscriptUpdate] | None:
-        if not self._settings.live_preview or not self.worker.ready:
+        if not self._settings.live_preview:
             return None
         languages = list(self._languages)
+        if self.status.engine == "native" and self.native_whisper.usable():
+            return self._native_preview(samples, languages)
+        if not self.worker.ready:
+            return None
         inner = self.worker.submit(audio=samples[-PREVIEW_WINDOW:], languages=languages, preview=True)
         out: Future = Future()
 
@@ -568,6 +616,19 @@ class DictationService:
                 return
             out.set_result(TranscriptUpdate(volatile=reply.get("text", ""), language=reply.get("language")))
         inner.add_done_callback(done)
+        return out
+
+    def _native_preview(self, samples: np.ndarray, languages: list[str]) -> Future[TranscriptUpdate | None]:
+        out: Future = Future()
+
+        def job() -> None:
+            try:
+                reply = self.native_whisper.transcribe(samples[-PREVIEW_WINDOW:], languages, preview=True)
+            except Exception:  # noqa: BLE001 - superseded, busy or unavailable: no preview this time
+                out.set_result(None)
+                return
+            out.set_result(TranscriptUpdate(volatile=reply.get("text", ""), language=reply.get("language") or None))
+        threading.Thread(target=job, name="dictation-native-preview", daemon=True).start()
         return out
 
     def _transcript(self, _id: int, update: TranscriptUpdate) -> None:
@@ -700,12 +761,16 @@ class DictationService:
         reason = None
         if w.state == "failed":
             reason = w.error or EnginePlan.WHISPER_UNAVAILABLE
+        native = s.engine == "native" and self.native_whisper.usable()
         plan = EnginePlan.choose(s.engine, whisper_ready=ready, whisper_reason=reason,
-                                 external=bool(self._external_transcribers()), languages=tuple(self._languages))
+                                 external=bool(self._external_transcribers()), languages=tuple(self._languages),
+                                 native_ready=native)
         if self.driver is not None:
             self.driver.set_plan(plan)
         self.status.engine = plan.primary or ""
         self.status.model, self.status.device = w.model, w.device
+        if native and (model := self.native_whisper.model()) is not None:
+            self.status.model, self.status.device = model.name, "cpu (native)"
         self.status.languages = list(self._languages)
         self._set_status()
 
@@ -721,10 +786,14 @@ class DictationService:
                 self._command(lambda: (self.gesture.apply(new.gesture_configuration), self._update_policy()))
         if delta.engine:
             if (old.whisper_model, old.whisper_device) != (new.whisper_model, new.whisper_device):
-                if self._started or self.worker.status.state != "stopped":
+                if self.worker.status.state != "stopped" or (self._started and new.engine != "native"):
                     self.worker.restart(self._whisper_config())
                 else:
                     self.worker.config = self._whisper_config()
+            if self._started and new.engine == "native":
+                if not self.native_whisper.usable() and self.worker.status.state == "stopped":
+                    self.worker.start()
+                self.native_whisper.prepare()
             self._refresh_plan()
         if delta.session and self.driver is not None:
             self.driver.send(("options", SessionOptions.from_settings(new)))

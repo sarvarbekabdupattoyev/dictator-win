@@ -355,6 +355,38 @@ fn save(params: &SaveParams) -> Result<Value, MethodError> {
     Ok(json!({"samples": samples.len(), "bytes": bytes.len()}))
 }
 
+/// A clip's audio for another namespace (the `whisper` thread): a kept clip is shared, not copied; one still being
+/// recorded is copied out under the engine lock.
+#[derive(Debug)]
+pub enum ClipAudio {
+    Kept(Arc<Clip>, usize),
+    Recording(Vec<f32>),
+}
+
+impl ClipAudio {
+    pub fn samples(&self) -> &[f32] {
+        match self {
+            ClipAudio::Kept(clip, from) => &clip.samples[*from..],
+            ClipAudio::Recording(samples) => samples,
+        }
+    }
+}
+
+/// Clip `id` (kept, or still being recorded), only its newest `last` samples when given; `None` when there is no
+/// such clip.
+pub fn clip_audio(id: u64, last: Option<usize>) -> Option<ClipAudio> {
+    let st = state();
+    if let Some(clip) = lock(&st.clips).map.get(&id).cloned() {
+        let from = clip.samples.len() - take_last(&clip.samples, last).len();
+        return Some(ClipAudio::Kept(clip, from));
+    }
+    let engine = lock(&st.engine);
+    engine.recorder.start_of(id)?;
+    Some(ClipAudio::Recording(
+        take_last(engine.recorder.samples(id), last).to_vec(),
+    ))
+}
+
 fn take_last(samples: &[f32], last: Option<usize>) -> &[f32] {
     match last {
         Some(n) => &samples[samples.len().saturating_sub(n)..],

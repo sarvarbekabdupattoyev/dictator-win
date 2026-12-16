@@ -43,7 +43,7 @@ from .common import (
 )
 
 MODES = ("holdOrDoubleTap", "hold", "tap", "doubleTap")
-ENGINES = ("automatic", "whisper", "external")
+ENGINES = ("automatic", "whisper", "external", "native")
 MODELS = ("auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "distil-large-v3")
 DEVICES = ("auto", "cpu", "cuda")
 HUD_POSITIONS = ("top", "bottom", "hidden")

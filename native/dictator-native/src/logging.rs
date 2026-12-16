@@ -15,7 +15,10 @@ impl Log for StderrLogger {
     }
 
     fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) {
+        let Some(level) = shown_level(record.target(), record.level()) else {
+            return;
+        };
+        if level > log::max_level() {
             return;
         }
         let thread = std::thread::current();
@@ -24,7 +27,7 @@ impl Log for StderrLogger {
         let _ = writeln!(
             std::io::stderr().lock(),
             "{} [{thread}] {}: {}",
-            record.level(),
+            level,
             record.target(),
             record.args()
         );
@@ -32,6 +35,20 @@ impl Log for StderrLogger {
 
     fn flush(&self) {
         let _ = std::io::stderr().flush();
+    }
+}
+
+/// whisper.cpp's own messages (forwarded by whisper-rs under `whisper_rs::*` targets) are chatty: its info lines
+/// (model parameters, buffer sizes) count as debug here, and its debug and trace lines (which may quote decoded
+/// tokens in a debug build) are never written, since logs must not carry dictated text.
+fn shown_level(target: &str, level: log::Level) -> Option<log::Level> {
+    if !target.starts_with("whisper_rs") {
+        return Some(level);
+    }
+    match level {
+        log::Level::Error | log::Level::Warn => Some(level),
+        log::Level::Info => Some(log::Level::Debug),
+        log::Level::Debug | log::Level::Trace => None,
     }
 }
 
@@ -100,6 +117,19 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_cpp_messages_are_quieter_and_never_debug() {
+        use log::Level::{Debug, Error, Info, Trace, Warn};
+        let w = "whisper_rs::whisper_logging_hook";
+        assert_eq!(shown_level(w, Error), Some(Error));
+        assert_eq!(shown_level(w, Warn), Some(Warn));
+        assert_eq!(shown_level(w, Info), Some(Debug));
+        assert_eq!(shown_level(w, Debug), None);
+        assert_eq!(shown_level(w, Trace), None);
+        assert_eq!(shown_level("dictator_native::audio", Info), Some(Info));
+        assert_eq!(shown_level("dictator_native::audio", Trace), Some(Trace));
+    }
 
     #[test]
     fn panic_messages_become_one_capped_line() {

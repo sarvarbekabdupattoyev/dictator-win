@@ -59,6 +59,26 @@ def test_whisper_auto_matches_the_engine_rule(choice, cuda, name):
     assert installer._whisper_name(choice, cuda) == name
 
 
+@pytest.mark.parametrize(("choice", "cuda", "name"), [
+    ("auto", False, "small"), ("auto", True, "large-v3-turbo"), ("large-v3-turbo-q5_0", False, "large-v3-turbo-q5_0"),
+    ("medium", False, ""), ("none", False, ""), ("", False, ""),
+])
+def test_ggml_names_for_the_native_engine(choice, cuda, name):
+    assert installer._ggml_name(choice, cuda) == name
+
+
+def test_fetch_ggml_puts_the_model_and_the_vad_next_to_the_whisper_models(home, tmp_path, monkeypatch):
+    from dictator.dictation import ggml_models
+
+    fetched = []
+    monkeypatch.setattr(ggml_models, "fetch", lambda model, root, report=None: fetched.append((model.file, root)))
+    status = tmp_path / "status.txt"
+    assert installer.main(["fetch", "--status", str(status), "--ggml", "auto"]) == 0
+    assert [f for f, _ in fetched] == ["ggml-silero-v5.1.2.bin", "ggml-small.bin"]
+    assert all(root.parts[-2:] == ("whisper", "ggml") for _, root in fetched)
+    assert read_status(status)["ok"] == ["1"]
+
+
 def test_fetch_runs_every_step_and_reports_failures(home, tmp_path, monkeypatch):
     calls = []
 

@@ -17,7 +17,7 @@ ONBOARDING_STEPS = ("intro", "permissions", "speech", "tryIt", "ready")
 HUD_POSITIONS = ("top", "bottom", "hidden")
 HUD_PLACEMENTS = ("below",)                  # menuBar / notch don't exist on Windows
 PROCESSING_LOOKS = ("flow", "pulse", "sweep")
-ENGINE_CHOICES = ("automatic", "whisper", "external")
+ENGINE_CHOICES = ("automatic", "whisper", "external", "native")   # = engine_plan.ENGINE_CHOICES
 WHISPER_MODELS = ("auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "distil-large-v3")
 WHISPER_DEVICES = ("auto", "cpu", "cuda")
 APP_RULES = ("paste", "type", "copy")
