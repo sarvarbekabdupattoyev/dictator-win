@@ -1,7 +1,8 @@
 """The `hook` namespace and the helper's clock through the real dictator-native.exe (skipped until it is built).
 
 No input is sent: the hooks are installed and removed, the policy goes over, the clocks are compared. Seeing real
-keys needs an unlocked desktop: `cargo test --release --test hook -- --ignored --nocapture` in native/.
+keys needs an unlocked desktop: `cargo test --release --test hook -- --ignored --nocapture` in native/. A Dictator
+whose own native hook runs on this desktop holds `Local\\DictatorNativeHook`: these tests then fail with `busy`.
 """
 from __future__ import annotations
 

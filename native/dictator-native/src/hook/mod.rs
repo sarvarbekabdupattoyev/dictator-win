@@ -3,8 +3,8 @@
 //! One thread (`hook`) installs `WH_KEYBOARD_LL` + `WH_MOUSE_LL`, an `EVENT_SYSTEM_FOREGROUND` WinEvent hook and a
 //! hidden window for session (lock/unlock) notifications, and runs its own message loop. The callbacks decide
 //! swallowing on the spot from the last `hook.set_policy` (they cannot wait for Python) and queue a `hook.input`
-//! event without blocking ([`queue`]). Everything the tracker holds lives on that thread; Python's requests reach it
-//! as jobs posted to the thread, so the callbacks never take a lock.
+//! event without waiting ([`queue`]). Everything the tracker holds lives on that thread; Python's requests reach it
+//! as jobs posted to the thread, so the callbacks never wait for a lock (the policy is taken with `try_lock`).
 //!
 //! Methods: `hook.start`, `hook.stop`, `hook.reinstall`, `hook.set_policy`, `hook.modifiers`,
 //! `hook.drop_stale_modifiers`, `hook.status`. Events: `hook.input` (the fields of Python's `RawInput`) and
@@ -156,7 +156,7 @@ fn events(outbox: &Outbox) -> &'static Events {
         };
         let spawned = std::thread::Builder::new()
             .name("hook-events".into())
-            .spawn(move || queue::forward(&forwarded, &rx, &mut sink, crate::clock::now_ns));
+            .spawn(move || queue::forward(&forwarded, &rx, &mut sink));
         if let Err(e) = spawned {
             // The receiver is gone with the closure: every push counts as dropped.
             log::error!("cannot start the hook event thread: {e}");

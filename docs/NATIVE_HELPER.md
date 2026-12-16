@@ -122,8 +122,7 @@ it through the hook adapter's `input_revision`, whichever hook runs. `window.tar
 Python: `dictation.paste_native.NativePastePlatform` (per-operation fallback) and `winctl.uia.send_chord/send_text`.
 
 The hook decides swallowing **inside the callback** from the last `hook.set_policy` (it cannot wait for Python);
-events go to a bounded channel that never blocks the hook (when full, mouse events are dropped first, then the
-drop is reported in `sys.log`).
+events go to a bounded channel that never makes the hook wait (when it fills, mouse events are dropped first).
 
 Keyboard hook (T04): a port of `dictation/win/hook.py`. One `hook` thread installs `WH_KEYBOARD_LL`,
 `WH_MOUSE_LL`, the `EVENT_SYSTEM_FOREGROUND` WinEvent hook and a hidden window for `WM_WTSSESSION_CHANGE`, and runs
@@ -132,11 +131,13 @@ its own message loop; the tracker (held modifiers, swallow memo) lives on that t
 thread so a client that stops reading never stalls the callbacks. Policy wire form:
 `{"binding": B|null, "cancel": B|null, "cancel_active": bool, "passthrough": bool}` with
 `B = {"key": 1..255|null, "control"|"alt"|"shift"|"win": "left"|"right"|"either"|"both"|null}`; the callback copies a
-new policy without waiting (`try_lock`). Swallow rules, markers (`VOICE` passes unseen, `AGENT` only bumps
+new policy without waiting (`try_lock`; it allocates nothing and never waits, though the channel's send takes a
+short internal lock to wake the forwarder). Swallow rules, markers (`VOICE` passes unseen, `AGENT` only bumps
 `window.input_revision`), AltGr's fake LCtrl and modifier auto-repeat are as in Python; routing events to the
 settings page's shortcut recorder stays in Python (the helper only needs `passthrough`). The event channel holds
 4096 events; mouse events are dropped from half full, everything when full; a drop is logged and, when a key,
-modifier or window event was lost, followed by a `tapDisabled` "hook events dropped". Every 5 s the thread compares
+modifier or window event was lost, a `tapDisabled` "hook events dropped" is sent right where the hole is (before
+the first event queued after it). Every 5 s the thread compares
 `GetLastInputInfo` with its last callback (`LowLevelHooksTimeout` drops a slow hook silently): input more than 1 s
 newer means the hook was dropped → reinstall, forget tracked keys, `tapDisabled` "hook re-installed" — except while
 an elevated window is in front of a non-elevated helper (UIPI keeps that input from the hook by design). A named
@@ -147,8 +148,11 @@ buckets) and the drop and reinstall counts. `hook.stopped` means the hook thread
 Python: `dictation.hook_native.NativeKeyboardHook` has `KeyboardHook`'s surface; `make_keyboard_hook` picks it at
 dictation start unless the `hook` switch is `off` (then the plain `KeyboardHook`, as before). It pushes the policy
 on every change (worker thread, latest wins) and runs the Python `KeyboardHook` in-process whenever the helper
-cannot be used (starting, restarting, failed, off) or sent `hook.stopped`: on every `native.state` event it
-re-selects, always stopping the old hook before starting the new one, so the two never hook together. A restart is
+cannot be used (starting, restarting, failed, off) or sent `hook.stopped` (until the helper process changes): on
+every `native.state` event, on a dropped one, and every 5 s it re-selects, always stopping the old hook before
+starting the new one, so the two never hook together; a native start that fails asks the helper to stop its hook
+first (a start that timed out may have installed it). After a switch it sends the gesture machine a `tapDisabled`
+"dictation hook switched" (the new hook knows nothing of keys held before). A restart is
 replayed that way (stop Python, `hook.set_policy`, `hook.start`) rather than from `on_restart`, which runs while the
 Python fallback still hooks. Its `input_revision` is the helper's `window.input_revision` tagged with the native
 start count (never equal across helper restarts or to a Python value).

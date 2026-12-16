@@ -411,3 +411,71 @@ def test_the_helper_switched_off_means_python(made):
     helper.fire(NATIVE_STATE_EVENT, NativeHelperStatus(state="off"))
     assert wait_for(lambda: hook.backend == "python")
     assert "hook.stop" in helper.methods()
+
+
+# ---- review fixes ------------------------------------------------------------------------------------------------
+
+def test_unhashable_kinds_are_just_bad_events():
+    assert raw_input_of({"kind": ["key"], "at": 1}) is None
+    assert raw_input_of({"kind": {"a": 1}, "at": 1}) is None
+
+
+def test_a_failed_native_start_stops_the_helpers_hook_before_python_runs(made):
+    helper, build, _got, _logs = made
+    helper.fail["hook.start"] = NativeError("timeout", "no answer in 5 s")   # it may have installed it anyway
+    hook = build()
+    hook.start()
+    assert hook.backend == "python"
+    methods = helper.methods()
+    assert methods.index("hook.stop") > methods.index("hook.start")
+    py = FakePythonHook.instances[-1]
+    assert py.started == 1
+
+
+def test_a_lost_state_event_is_caught_up(made):
+    helper, build, _got, _logs = made
+    hook = build()
+    hook.start()
+    helper.ready = False                                   # the "restarting" event itself was dropped ...
+    helper.fire(NATIVE_DROPPED_EVENT, {NATIVE_STATE_EVENT: 1})
+    assert wait_for(lambda: hook.backend == "python")      # ... the drop report makes the adapter look again
+
+
+def test_the_worker_looks_again_without_any_event(made, monkeypatch):
+    from dictator.dictation import hook_native
+    monkeypatch.setattr(hook_native, "RESELECT_INTERVAL", 0.05)
+    helper, build, _got, _logs = made
+    helper.ready = False
+    hook = build()
+    hook.start()
+    assert hook.backend == "python"
+    helper.ready = True                                    # ready, but no state event arrived
+    assert wait_for(lambda: hook.backend == "native")
+
+
+def test_a_switch_tells_the_gesture_machine_but_the_first_start_does_not(made):
+    helper, build, got, _logs = made
+    hook = build()
+    hook.start()
+    assert got == []
+    helper.ready = False
+    helper.fire(NATIVE_STATE_EVENT, NativeHelperStatus(state="restarting"))
+    assert wait_for(lambda: hook.backend == "python")
+    assert [(r.kind, r.detail) for r in got] == [("tapDisabled", "dictation hook switched")]
+    helper.ready, helper.process = True, 2
+    helper.fire(NATIVE_STATE_EVENT, NativeHelperStatus(state="ready"))
+    assert wait_for(lambda: hook.backend == "native" and len(got) == 2)
+    assert got[-1].kind == "tapDisabled"
+
+
+def test_without_on_input_events_queue_up_whichever_hook_runs(made):
+    helper, _build, _got, _logs = made
+    hook = NativeKeyboardHook(helper, on_input=None, python_hook=lambda: FakePythonHook())
+    try:
+        hook.start()
+        helper.fire("hook.input", {"kind": "key", "at": 1, "code": 0x41, "down": True})
+        assert hook.events.get_nowait().code == 0x41
+        hook._deliver(RawInput("mouse", 2))                # what the Python fallback hook calls
+        assert hook.events.get_nowait().kind == "mouse"
+    finally:
+        hook.stop()

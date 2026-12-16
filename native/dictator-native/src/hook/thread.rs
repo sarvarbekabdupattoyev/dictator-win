@@ -151,7 +151,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let started = now_ns();
         // SAFETY: for HC_ACTION, lParam points to an MSLLHOOKSTRUCT that is valid for the duration of the call.
         let info = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
         LAST_EVENT_TICK.store(info.time, Ordering::Relaxed);
@@ -160,6 +159,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             message,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
         ) {
+            let started = now_ns(); // moves are many and need no time
             let step = Tracker::mouse(info.dwExtraInfo, true, started);
             let _ = panic::catch_unwind(AssertUnwindSafe(|| apply(step)));
             LATENCY.record(now_ns().saturating_sub(started));

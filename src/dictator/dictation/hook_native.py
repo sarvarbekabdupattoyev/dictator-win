@@ -33,6 +33,7 @@ KINDS = frozenset({"flags", "key", "mouse", "tapDisabled", "foreground"})
 CALL_TIMEOUT = 2.0
 START_TIMEOUT = 5.0             # the helper waits up to 1 s for another helper's hook to go, then installs
 QUICK_TIMEOUT = 0.5             # calls on the gesture controller's thread
+RESELECT_INTERVAL = 5.0         # the worker re-checks where the hook should run even without a state event
 DEFAULT_SETTLE_NS = 250_000_000
 _U32 = 2**32
 _U64 = 2**64
@@ -46,7 +47,7 @@ def _int(value: Any, limit: int) -> int | None:
 
 def raw_input_of(data: Any) -> RawInput | None:
     """A `hook.input` event's data as a `RawInput`, or None when it is not a well-formed one."""
-    if not isinstance(data, dict) or data.get("kind") not in KINDS:
+    if not isinstance(data, dict) or not isinstance(data.get("kind"), str) or data["kind"] not in KINDS:
         return None
     at, flags, code = _int(data.get("at"), _U64), _int(data.get("flags", 0), _U32), _int(data.get("code", 0), _U64)
     down, detail = data.get("down", False), data.get("detail", "")
@@ -96,7 +97,7 @@ class NativeKeyboardHook:
         self._helper = helper
         self._on_input = on_input
         self.log = log or (lambda _m: None)
-        self._make_python = python_hook or (lambda: KeyboardHook(on_input=on_input, log=self.log))
+        self._make_python = python_hook or (lambda: KeyboardHook(on_input=self._deliver, log=self.log))
         self.policy = NativeSwallowPolicy(self._policy_changed)
         self._recorder: Callable[[RawInput], None] | None = None
         self._lock = threading.RLock()                  # backend switches
@@ -107,6 +108,7 @@ class NativeKeyboardHook:
         self._flags = 0                                 # modifier flags, mirrored from the native events
         self._generation = 0                            # native starts, so a revision never repeats across them
         self._misses = 0
+        self._has_run = False                           # a hook ran before: a switch tells the gesture machine
         self._reported: set[str] = set()
         self._unsubscribe: list[Callable[[], None]] = []
         self._work: queue.SimpleQueue[str | None] = queue.SimpleQueue()
@@ -246,6 +248,10 @@ class NativeKeyboardHook:
         if recorder is not None and raw.kind in ("flags", "key"):
             recorder(raw)
             return
+        self._deliver(raw)
+
+    def _deliver(self, raw: RawInput) -> None:
+        """To the gesture machine (the Python fallback hook delivers here too, after its own recorder routing)."""
         if self._on_input is not None:
             self._on_input(raw)
         else:
@@ -276,7 +282,11 @@ class NativeKeyboardHook:
         self._work.put("select")
 
     def _on_dropped(self, data: Any) -> None:
-        if self._backend == "native" and isinstance(data, dict) and INPUT_EVENT in data:
+        if not isinstance(data, dict):
+            return
+        if NATIVE_STATE_EVENT in data:
+            self._work.put("select")                  # a missed state change: look again
+        if self._backend == "native" and INPUT_EVENT in data:
             self._emit(RawInput("tapDisabled", clock.now(), detail="hook events dropped"))
             self._work.put("flags")
 
@@ -287,7 +297,10 @@ class NativeKeyboardHook:
 
     def _work_loop(self) -> None:
         while True:
-            item = self._work.get()
+            try:
+                item = self._work.get(timeout=RESELECT_INTERVAL)
+            except queue.Empty:
+                item = "select"                       # a safety net for a state event that never came
             items = {item}
             while True:                               # coalesce: the latest policy / state is what counts
                 try:
@@ -301,8 +314,10 @@ class NativeKeyboardHook:
                     with self._lock:
                         if self._wanted:
                             self._select()
-                if "policy" in items and self._backend == "native":
-                    self._call_quietly("hook.set_policy", policy_params(self.policy), CALL_TIMEOUT)
+                if "policy" in items:
+                    with self._lock:                  # never interleaved with a start's own policy push
+                        if self._backend == "native":
+                            self._call_quietly("hook.set_policy", policy_params(self.policy), CALL_TIMEOUT)
                 if "flags" in items and self._backend == "native":
                     result = self._call_quietly("hook.modifiers", None, CALL_TIMEOUT)
                     flags = _int(result.get("flags"), _U32) if isinstance(result, dict) else None
@@ -354,17 +369,20 @@ class NativeKeyboardHook:
             self._start_python(raise_errors)
 
     def _start_native(self) -> None:
+        """Under self._lock: (re)start the helper's hook with the current policy. On failure the backend is `none`
+        and the helper was asked to stop its hook: a start that timed out may have installed it anyway, and the
+        Python hook must not run beside it. (If even that stop gets no answer the helper is hung and is about to be
+        killed; the Python hook, installed last, is called first by Windows meanwhile.)"""
         sent = policy_params(self.policy)
         try:
             self._helper.call("hook.set_policy", sent, timeout=CALL_TIMEOUT)
             result = self._helper.call("hook.start", {}, timeout=START_TIMEOUT)
-        except NativeError as e:
+        except Exception as e:  # noqa: BLE001 - NativeError, or a broken helper object
             self._backend = "none"
-            self.log(f"native keyboard hook unavailable ({e.code}: {e.message[:_MAX_DETAIL]}); using the Python hook")
-            return
-        except Exception as e:  # noqa: BLE001 - a broken helper object
-            self._backend = "none"
-            self.log(f"native keyboard hook failed: {type(e).__name__}: {e}; using the Python hook")
+            what = f"{e.code}: {e.message[:_MAX_DETAIL]}" if isinstance(e, NativeError) else type(e).__name__
+            self.log(f"native keyboard hook unavailable ({what}); using the Python hook")
+            self._call_quietly("hook.stop", None, QUICK_TIMEOUT)
+            self._flags = 0
             return
         already = isinstance(result, dict) and result.get("already") is True
         if self._backend == "native" and already:
@@ -375,6 +393,7 @@ class NativeKeyboardHook:
         if policy_params(self.policy) != sent:        # changed while starting: the worker sends the new one
             self._work.put("policy")
         self.log("dictation keyboard hook runs in the native helper")
+        self._announce()
 
     def _start_python(self, raise_errors: bool) -> None:
         hook = self._make_python()
@@ -390,6 +409,14 @@ class NativeKeyboardHook:
             return
         self._python = hook
         self._backend = "python"
+        self._announce()
+
+    def _announce(self) -> None:
+        """A new hook took over from another one: it knows nothing of the keys held before (their ups may have gone
+        to the old one), so the gesture machine cancels and waits for a neutral keyboard, as after a reinstall."""
+        if self._has_run:
+            self._deliver(RawInput("tapDisabled", clock.now(), detail="dictation hook switched"))
+        self._has_run = True
 
     def _call_quietly(self, method: str, params: dict[str, Any] | None, timeout: float) -> Any:
         """The helper's answer, or None (journaled once per kind of failure)."""
