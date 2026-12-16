@@ -1,0 +1,4 @@
+# Link the C runtime statically on MSVC so the shipped dictator-native.exe needs no VC++ redistributable.
+# (The GNU target links msvcrt.dll, which every Windows has.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

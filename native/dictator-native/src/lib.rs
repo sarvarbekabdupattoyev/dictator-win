@@ -1,0 +1,26 @@
+//! `dictator-native`: the helper process of Dictator for Windows (docs/NATIVE_HELPER.md).
+//!
+//! It speaks protocol v1, JSON lines on stdin/stdout, to exactly one client: Dictator's Python supervisor.
+//! It is a hand, not a brain: policy decisions stay in Python. Logs go to stderr only.
+
+pub mod dispatch;
+pub mod framing;
+pub mod logging;
+pub mod outbox;
+pub mod protocol;
+pub mod server;
+pub mod sys;
+
+pub use dispatch::{Ctx, Registry, Responder};
+pub use protocol::{ErrorCode, MethodError};
+pub use server::{Exit, serve};
+
+/// The helper's version: the app version (workspace `Cargo.toml`, kept equal to `pyproject.toml`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Every namespace this build offers.
+pub fn registry() -> Registry {
+    let mut registry = Registry::new();
+    sys::register(&mut registry);
+    registry
+}
