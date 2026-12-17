@@ -354,6 +354,42 @@ def test_another_protocol_major_fails_at_once(rig):
     assert not h.use("hook")
 
 
+def test_a_helper_windows_cannot_load_fails_at_once_with_the_reason(rig):
+    # Windows' loader ends a process whose DLL is missing with STATUS_DLL_NOT_FOUND before any of its code runs;
+    # starting it again can't help, so no restarts: failed at once, with a reason a person can act on.
+    h = rig.make(*state_dir(rig), "--faulty", "99", "--exit-before-hello", "0xC0000135")
+    h.start()
+    assert not h.wait_ready(15)
+    st = h.status()
+    assert st.state == "failed" and rig.launches() == 1 and st.restarts == 0
+    assert "DLL" in st.error and "0xC0000135" in st.error
+    assert not h.use("hook")
+
+
+def test_another_exit_before_hello_still_counts_as_a_crash(rig):
+    h = rig.make(*state_dir(rig), "--faulty", "1", "--exit-before-hello", "3", "--features", "hook")
+    h.start()
+    assert h.wait_ready(15)
+    assert rig.launches() == 2 and h.status().restarts == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows error modes")
+def test_the_helper_inherits_an_error_mode_without_dialogs():
+    # A missing DLL or a crash in the helper must never put a Windows dialog in front of the user: the child
+    # inherits the error mode set around its start, and Dictator's own mode is left as it was.
+    import ctypes
+    import subprocess
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    before = kernel32.GetErrorMode()
+    with helper_mod.child_error_mode():
+        child = subprocess.run([sys.executable, "-c", "import ctypes; print(ctypes.WinDLL('kernel32').GetErrorMode())"],
+                               capture_output=True, text=True, timeout=60)
+    assert kernel32.GetErrorMode() == before
+    mode = int(child.stdout.strip())
+    assert mode & helper_mod.SEM_FAILCRITICALERRORS and mode & helper_mod.SEM_NOGPFAULTERRORBOX, mode
+
+
 def test_crash_budget_then_failed_then_retry(rig):
     h = rig.make(*state_dir(rig), "--faulty", "8", "--exit-after-hello-ms", "0", "--features", "hook")
     states: list[str] = []

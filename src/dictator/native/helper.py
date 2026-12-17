@@ -27,8 +27,9 @@ import time
 from collections import deque
 from concurrent.futures import Future, InvalidStateError
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..contracts import (
     NATIVE_CAPABILITIES,
@@ -47,6 +48,21 @@ WRITE_QUEUE = 1024                       # requests waiting for the writer threa
 EVENT_QUEUE = 10_000                     # events waiting for the dispatch thread (then events are dropped) ...
 EVENT_BYTES = 64 * 1024 * 1024           # ... or when the waiting events' lines add up to this
 STDERR_LINE = 8192                       # longest stderr line read at once; the journal keeps the first 400 chars
+
+# The helper's error mode (inherited at its start, see child_error_mode): never a Windows dialog for it. Without
+# these a missing DLL showed a modal "System error" box that kept the process alive until someone clicked it.
+SEM_FAILCRITICALERRORS = 0x0001         # no "DLL not found" / critical-error boxes: the call or the start fails
+SEM_NOGPFAULTERRORBOX = 0x0002          # no Windows Error Reporting box when it crashes: it just ends
+SEM_NOOPENFILEERRORBOX = 0x8000         # no "file not found" boxes from OpenFile
+_ERROR_MODE_LOCK = threading.Lock()
+
+# NTSTATUS exit codes of a process Windows' loader could not start (none of its code ran): restarting can't help
+LOAD_FAILURES = {
+    0xC0000135: "a DLL it needs is missing",
+    0xC0000139: "a DLL it needs lacks a function (another version)",
+    0xC000007B: "it or a DLL it needs is damaged or built for another CPU",
+    0xC0000142: "a DLL it needs failed to start",
+}
 
 # capability -> the hello features (helper namespaces) it needs
 CAPABILITY_FEATURES: dict[str, tuple[str, ...]] = {
@@ -110,6 +126,25 @@ def _clean(text: str, limit: int = 400) -> str:
     return _CONTROL.sub(" ", text)[:limit]
 
 
+@contextmanager
+def child_error_mode() -> Iterator[None]:
+    """Processes started inside inherit an error mode without Windows dialogs (SEM_*); Dictator's own mode is
+    restored on exit. The mode is per process, so the change is held only around the start and under a lock."""
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    with _ERROR_MODE_LOCK:
+        previous = kernel32.GetErrorMode()
+        kernel32.SetErrorMode(previous | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
+        try:
+            yield
+        finally:
+            kernel32.SetErrorMode(previous)
+
+
 @dataclass(eq=False)
 class _Proc:
     """One helper process, its job and the threads that serve its pipes."""
@@ -121,6 +156,7 @@ class _Proc:
     hello: protocol.Hello | None = None
     hello_error: BaseException | None = None
     dead: bool = False              # stdout reached EOF (the process ended or is ending); set under the lock
+    load_error: str = ""            # Windows could not start it (LOAD_FAILURES): why, for Settings
     threads: list[threading.Thread] = field(default_factory=list)
 
 
@@ -456,6 +492,11 @@ class NativeHelper:
                 with self._lock:
                     self._fail(str(proc.hello_error))
                 return
+            if outcome == "unloadable":
+                self._kill(proc, proc.load_error)
+                with self._lock:
+                    self._fail(proc.load_error)
+                return
             if not self._crashed(proc, outcome):
                 return
 
@@ -475,9 +516,10 @@ class NativeHelper:
 
     def _spawn(self, argv: list[str], cwd: str | None) -> _Proc:
         env = dict(self._env) if self._env is not None else dict(os.environ)
-        popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 cwd=cwd, env=env, close_fds=True,
-                                 creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        with child_error_mode():
+            popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     cwd=cwd, env=env, close_fds=True,
+                                     creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
         job = KillOnCloseJob(log=self._log)
         job.add(popen.pid)
         with self._lock:
@@ -491,7 +533,7 @@ class NativeHelper:
         return proc
 
     def _handshake(self, proc: _Proc) -> str:
-        """ok | stop | incompatible | <crash reason>."""
+        """ok | stop | incompatible | unloadable | <crash reason>."""
         deadline = time.monotonic() + self.timings.hello
         with self._cond:
             while True:
@@ -508,6 +550,12 @@ class NativeHelper:
         if proc.hello_error is not None:
             return f"bad hello: {proc.hello_error}"
         if proc.hello is None:
+            code = self._exit_code(proc)
+            if code is not None and (code & 0xFFFFFFFF) in LOAD_FAILURES:
+                status = code & 0xFFFFFFFF
+                proc.load_error = (f"Windows could not start dictator-native.exe: {LOAD_FAILURES[status]} "
+                                   f"(0x{status:08X}); reinstalling Dictator should fix it")
+                return "unloadable"
             return self._exit_reason(proc, "before hello")
         return "ok"
 
@@ -587,10 +635,16 @@ class NativeHelper:
         with self._cond:
             self._cond.notify_all()
 
-    def _exit_reason(self, proc: _Proc, when: str = "") -> str:
+    @staticmethod
+    def _exit_code(proc: _Proc) -> int | None:
         try:
-            code = proc.popen.wait(1)
+            return proc.popen.wait(1)
         except subprocess.TimeoutExpired:
+            return None
+
+    def _exit_reason(self, proc: _Proc, when: str = "") -> str:
+        code = self._exit_code(proc)
+        if code is None:
             return "the helper closed its output" + (f" {when}" if when else "")
         return f"the helper exited with code {code}" + (f" {when}" if when else "")
 

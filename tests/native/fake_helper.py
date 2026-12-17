@@ -72,10 +72,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     a.add_argument("--version", default="0.0.0-fake")
     a.add_argument("--state")
     a.add_argument("--faulty", type=int)
+    a.add_argument("--exit-before-hello", type=lambda v: int(v, 0),
+                   help="exit at once with this code, as Windows' loader does (0xC0000135: a DLL is missing)")
     return a.parse_args(argv)
 
 
-FAULTS = ("exit_after_hello_ms", "crash_after", "hang_after", "bad_hello")
+FAULTS = ("exit_after_hello_ms", "crash_after", "hang_after", "bad_hello", "exit_before_hello")
 FLAGS = ("no_hello", "garbage")
 
 
@@ -228,6 +230,9 @@ def request_of(line: bytes) -> tuple[int | None, str | None, dict | None, str]:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     apply_generations(args)
+    if args.exit_before_hello is not None:
+        code = args.exit_before_hello
+        os._exit(code - 2**32 if code >= 2**31 else code)     # an NTSTATUS as the signed int os._exit takes
     if args.no_hello:
         while True:
             time.sleep(3600)

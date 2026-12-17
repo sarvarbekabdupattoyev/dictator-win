@@ -1,9 +1,55 @@
-//! The shipped exe must start on a bare Windows. On MSVC the C runtime is linked statically
-//! (`native/.cargo/config.toml`, which cargo reads only when run from `native/`), so the exe may import system DLLs
-//! only: never the VC++ redistributable (`vcruntime*`, `msvcp*`) or the UCRT (`ucrtbase`, `api-ms-win-crt-*`).
+//! The shipped exe must start on a bare Windows, so it may import Windows' own DLLs only. On MSVC the C runtime is
+//! linked statically (`native/.cargo/config.toml`, which cargo reads only when run from `native/`): never the VC++
+//! redistributable (`vcruntime*`, `msvcp*`) or the UCRT (`ucrtbase`, `api-ms-win-crt-*`), which a PC may or may not
+//! have in System32. On GNU, build.rs links libstdc++ and winpthread statically: a dev build that imported
+//! libstdc++-6.dll started here (the compiler's folder was on PATH) and failed on a clean PC.
 //! CI also runs this with `--release`, against the exe it uploads.
 
+use std::path::PathBuf;
+
 const EXE: &str = env!("CARGO_BIN_EXE_dictator-native");
+
+#[test]
+fn the_exe_imports_only_dlls_that_come_with_windows() {
+    let exe = std::fs::read(EXE).expect("read the exe");
+    let dlls = imported_dlls(&exe).expect("parse the exe's imports");
+    let foreign: Vec<&String> = dlls.iter().filter(|d| !comes_with_windows(d)).collect();
+    assert!(
+        foreign.is_empty(),
+        "the exe imports DLLs that are not part of Windows {foreign:?}: it would not start on a clean PC \
+         (GNU builds link libstdc++ and winpthread statically in build.rs)"
+    );
+}
+
+#[test]
+fn windows_dlls_are_told_from_compiler_runtimes() {
+    for dll in [
+        "KERNEL32.dll",
+        "msvcrt.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "ext-ms-win-ntuser-window-l1-1-0.dll",
+    ] {
+        assert!(comes_with_windows(dll), "{dll}");
+    }
+    for dll in [
+        "libstdc++-6.dll",
+        "libwinpthread-1.dll",
+        "libgcc_s_seh-1.dll",
+        "not-a-windows-dll.dll",
+    ] {
+        assert!(!comes_with_windows(dll), "{dll}");
+    }
+}
+
+/// An API set (resolved by the loader, no file) or a DLL in %SystemRoot%\System32.
+fn comes_with_windows(dll: &str) -> bool {
+    let lower = dll.to_ascii_lowercase();
+    if lower.starts_with("api-ms-win-") || lower.starts_with("ext-ms-") {
+        return true;
+    }
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join(dll).is_file()
+}
 
 #[test]
 fn the_exe_needs_no_c_runtime_dll_where_it_ships() {
