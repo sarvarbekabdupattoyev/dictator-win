@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Native helper (`dictator-native.exe`)**, off by default. A small Rust program next to the app does the
+  time-critical work: the shortcut hook, microphone capture, pasting, keys and mouse, UI Automation and Whisper
+  (whisper.cpp, CPU; a Vulkan GPU build exists but is not shipped yet). If it fails or is switched off, the existing
+  Python code takes over, so nothing is lost. Settings → Dictation → **Native engine** shows its state (with a Retry
+  button) and an *Advanced* fold with an Automatic / On / Off switch for each part. Setup installs it to
+  `{app}\bin`. Design and protocol: `docs/NATIVE_HELPER.md`.
+
 ## 0.6.1 — 2026-12-07
 
 - **No daily request limit.** Dictator no longer refuses model requests after a number per day (the HTTP 429

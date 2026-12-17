@@ -41,6 +41,7 @@ from .common import (
     show_note,
     unavailable,
 )
+from .native_engine import NativeEngineBox
 
 MODES = ("holdOrDoubleTap", "hold", "tap", "doubleTap")
 ENGINES = ("automatic", "whisper", "external", "native")
@@ -177,6 +178,10 @@ class DictationPage(QWidget):
         hrow.addStretch()
         ol.addLayout(hrow)
         lay.addWidget(out_box)
+
+        native = h.components.get("native")
+        if native is not None:
+            lay.addWidget(NativeEngineBox(h, bridge, native))
 
         brow = QHBoxLayout()
         save = QPushButton(tr("btn.save"))

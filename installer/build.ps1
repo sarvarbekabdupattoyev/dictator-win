@@ -7,7 +7,11 @@
 #   $env:SIGNTOOL = 'signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f cert.pfx /p **** $f'
 [CmdletBinding()]
 param(
-    [string]$Version
+    [string]$Version,
+    # The Rust helper to ship (default: native\target\release\dictator-native.exe, built here when cargo exists).
+    [string]$NativeExe,
+    # Fail instead of building a setup without the helper (the release workflow sets DICTATOR_REQUIRE_NATIVE=1).
+    [switch]$RequireNative
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -38,6 +42,28 @@ try {
     Write-Host "$($wheel.Name): $($zip.Entries.Count) files"
 } finally { $zip.Dispose() }
 
+Step 'Native helper'
+if (-not $RequireNative -and $env:DICTATOR_REQUIRE_NATIVE -eq '1') { $RequireNative = $true }
+if (-not $NativeExe) {
+    $NativeExe = Join-Path $root 'native\target\release\dictator-native.exe'
+    if (-not (Test-Path $NativeExe) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Push-Location (Join-Path $root 'native')
+        try {
+            cargo build --locked --release          # CPU build; the toolchain is pinned in native/rust-toolchain.toml
+            if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+        } finally { Pop-Location }
+    }
+}
+if (Test-Path $NativeExe) {
+    $NativeExe = (Resolve-Path $NativeExe).Path
+    Write-Host "dictator-native.exe: $NativeExe ($([math]::Round((Get-Item $NativeExe).Length / 1MB, 1)) MB)"
+} elseif ($RequireNative) {
+    throw "dictator-native.exe not found ($NativeExe): build it with 'cargo build --locked --release' in native\"
+} else {
+    Write-Warning 'no dictator-native.exe: this setup ships without the native helper (Python fallbacks only)'
+    $NativeExe = ''
+}
+
 Step 'Inno Setup'
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
@@ -63,6 +89,7 @@ if ($env:GITHUB_REPOSITORY) {
 
 $isccArgs = @("/DAppVersion=$Version", "/DWheelFile=$($wheel.Name)", "/DWheelDir=$dist", '/Q')
 if ($repoUrl) { $isccArgs += "/DRepoUrl=$repoUrl" }
+if ($NativeExe) { $isccArgs += "/DNativeExe=$NativeExe" }
 if ($env:SIGNTOOL) { $isccArgs += @('/DSign', "/Ssigntool=$env:SIGNTOOL") }
 & $iscc @isccArgs (Join-Path $PSScriptRoot 'dictator.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }

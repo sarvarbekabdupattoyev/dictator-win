@@ -6,6 +6,14 @@
 
 ## O'zbekcha
 
+<!-- DRAFT, not released: fold into the next version's notes and delete this comment -->
+### Keyingi versiyada (qoralama)
+
+- **Tezkor dvigatel** (`dictator-native.exe`) — qisqartma, mikrofon, joylashtirish, oynalarni boshqarish va Whisper
+  uchun alohida kichik dastur. Dastlab o'chiq: **Sozlamalar → Diktovka → Tezkor dvigatel** da yoqiladi, holati va
+  «Qayta urinish» tugmasi shu yerda; «Qo'shimcha» bo'limida har bir qism alohida sozlanadi. U ishlamasa, Dictator
+  avvalgi usulda ishlaydi.
+
 ### 0.6.1 da nimalar yangi
 
 - **Kunlik so'rov limiti olib tashlandi.** Dictator endi kuniga ma'lum sondan keyin AI so'rovlarini to'xtatmaydi
@@ -51,6 +59,14 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 
 ## English
 
+<!-- DRAFT, not released: fold into the next version's notes and delete this comment -->
+### Next version (draft)
+
+- **Native engine** (`dictator-native.exe`) — a small separate program for the shortcut, microphone, pasting,
+  window control and Whisper. Off at first: turn it on in **Settings → Dictation → Native engine**, where its state
+  and a Retry button are shown; the *Advanced* fold sets each part on its own. If it fails, Dictator keeps working
+  the old way.
+
 ### What's new in 0.6.1
 
 - **No daily request limit.** Dictator no longer stops AI requests after a number per day (no more "Dictator daily
@@ -94,6 +110,14 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 — all options are listed at the top of `installer/dictator.iss`.
 
 ## Русский
+
+<!-- DRAFT, not released: fold into the next version's notes and delete this comment -->
+### В следующей версии (черновик)
+
+- **Быстрый движок** (`dictator-native.exe`) — небольшая отдельная программа для горячих клавиш, микрофона,
+  вставки текста, управления окнами и Whisper. Сначала выключен: включается в **Настройки → Диктовка → Быстрый
+  движок**, там же состояние и кнопка «Повторить»; в разделе «Дополнительно» каждая часть настраивается отдельно.
+  Если он сломается, Dictator продолжит работать по-старому.
 
 ### Что нового в 0.6.1
 
