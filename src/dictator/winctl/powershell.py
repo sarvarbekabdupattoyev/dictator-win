@@ -113,6 +113,9 @@ async def run_script(script: str, timeout: int) -> dict[str, Any]:
             cwd=str(Path.home()), creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.CancelledError:      # the user pressed Esc twice (or the turn was stopped): kill it too
+            await asyncio.shield(asyncio.to_thread(_kill_tree, proc.pid))
+            raise
         except TimeoutError:
             await asyncio.to_thread(_kill_tree, proc.pid)
             try:

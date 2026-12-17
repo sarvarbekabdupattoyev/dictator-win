@@ -24,7 +24,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from .desktop import DesktopError, Parsed, Target, launch_refusal
+from .desktop import DesktopError, Parsed, Target, halt_check, launch_refusal
 from .settle import WindowState
 from .winutil import process_elevated, process_path
 
@@ -1364,6 +1364,7 @@ def _send(inputs: list[_INPUT], guard: Callable[[], None] | None = None) -> None
     """One SendInput batch, right after the checks: the PC isn't locked and `guard` (the pinned window is still
     the one in front) passes."""
     from .winutil import session_locked
+    halt_check()           # the user pressed Esc twice or took the PC back: no more keys
     if session_locked():   # keys would land in the lock screen's password box
         raise DesktopError(LOCKED_KEYBOARD, retry="safe")
     if guard is not None:
@@ -1420,6 +1421,7 @@ def send_chord(chord: str, guard: Callable[[], None] | None = None) -> None:
     codes = parse_chord(chord)       # the policy check stays here, in Python, before anything is sent
     helper = _native_helper()
     if helper is not None:
+        halt_check()
         if guard is not None:
             guard()
         if _native_call(helper, "input.chord", {"chord": chord, "source": "agent"}, 3.0):
@@ -1470,6 +1472,7 @@ def send_text(text: str, guard: Callable[[], None] | None = None) -> None:
     if helper is not None:
         sent_any = False
         for piece in text_pieces(text):
+            halt_check()
             if guard is not None:
                 guard()         # before every batch: focus moving away stops the typing
             if not _native_call(helper, "input.text", {"text": piece, "source": "agent"}, 5.0):

@@ -189,6 +189,20 @@ def test_from_json_ignores_unknown_and_invalid(tmp_path):
     assert json.loads(store.path.read_text())["scripts"]["open_link"] == "allow"
 
 
+def test_the_agent_switches_default_on_and_round_trip(tmp_path):
+    store = PermissionStore(tmp_path / "windows-permissions.json")
+    perms = store.load()
+    assert perms.pause_on_input is True and perms.instant_commands is True
+    store.change(lambda p: (setattr(p, "pause_on_input", False), setattr(p, "instant_commands", False)))
+    saved = json.loads(store.path.read_text())
+    assert saved["pauseOnInput"] is False and saved["instantCommands"] is False
+    perms = store.load()
+    assert perms.pause_on_input is False and perms.instant_commands is False
+    store.path.write_text(json.dumps({"pauseOnInput": "no", "instantCommands": 0}))
+    perms = store.load()
+    assert perms.pause_on_input is True and perms.instant_commands is True     # not booleans: the defaults
+
+
 def test_cli_operations_and_summary():
     perms = WindowsPermissions()
     perms.apply(["disable"])

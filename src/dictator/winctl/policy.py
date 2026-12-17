@@ -1,7 +1,8 @@
 """Per-action rules for the Windows control surface (port of MacPermissions).
 
 `windows-permissions.json` in the state folder:
-    {"enabled": true, "scripts": {"<name>": "allow|confirm|deny"}, "dataDrives": false}
+    {"enabled": true, "scripts": {"<name>": "allow|confirm|deny"}, "dataDrives": false,
+     "pauseOnInput": true, "instantCommands": true}
 
 Rules use upstream's stored values (the UI shows them as Allow / Ask / Never). Unknown names and a disabled
 surface resolve to "deny". `scripts` also holds the rules of run_powershell and the desktop control tools, so
@@ -40,6 +41,8 @@ class WindowsPermissions:
     enabled: bool = True
     scripts: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_RULES))
     data_drives: bool = False   # also allow fixed non-system drives (D:\ ...) for file fetches
+    pause_on_input: bool = True  # the user's own mouse or keyboard pauses the agent's run (Esc twice always stops)
+    instant_commands: bool = True  # "scroll down", "next tab", "open Notepad" run without the model (instant.py)
 
     def rule(self, name: str) -> str:
         rule = self.scripts.get(name)
@@ -57,6 +60,10 @@ class WindowsPermissions:
             perms.enabled = obj["enabled"]
         if isinstance(obj.get("dataDrives"), bool):
             perms.data_drives = obj["dataDrives"]
+        if isinstance(obj.get("pauseOnInput"), bool):
+            perms.pause_on_input = obj["pauseOnInput"]
+        if isinstance(obj.get("instantCommands"), bool):
+            perms.instant_commands = obj["instantCommands"]
         scripts = obj.get("scripts")
         if isinstance(scripts, dict):
             for name, rule in scripts.items():
@@ -65,7 +72,8 @@ class WindowsPermissions:
         return perms
 
     def to_json(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "scripts": dict(self.scripts), "dataDrives": self.data_drives}
+        return {"enabled": self.enabled, "scripts": dict(self.scripts), "dataDrives": self.data_drives,
+                "pauseOnInput": self.pause_on_input, "instantCommands": self.instant_commands}
 
     # --- CLI operations (agent-harness host ...) ---
     def apply(self, args: list[str]) -> None:
@@ -82,6 +90,7 @@ class WindowsPermissions:
         elif verb == "reset":
             fresh = WindowsPermissions()
             self.enabled, self.scripts, self.data_drives = fresh.enabled, fresh.scripts, fresh.data_drives
+            self.pause_on_input, self.instant_commands = fresh.pause_on_input, fresh.instant_commands
         else:
             raise ValueError("usage: host show|set|enable|disable|reset")
 

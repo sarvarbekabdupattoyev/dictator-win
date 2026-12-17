@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from . import l10n, login, toast
 from .backends import WindowsScriptBackend
 from .desktop import AppGate, DesktopControl
 from .files import FileGate
+from .interrupt import Interrupts
 from .keepawake import KeepAwake
 from .mcp_servers import MCPServers
 from .policy import FILE_NAME, PermissionStore, WindowsPermissions
@@ -39,6 +41,7 @@ class WinCtl:
     macmcp: MacMCPService
     login: Any = login
     toast: Any = toast
+    interrupts: Interrupts | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def load_permissions(self) -> WindowsPermissions:
@@ -74,8 +77,31 @@ class _UnavailableDriver:
 def install(harness: Harness) -> WinCtl:
     l10n.set_language_source(lambda: harness.config.language)
     log = lambda message: harness.log("windows", message)
-    confirm = harness.approvals.confirm
     store = PermissionStore(harness.paths.state_file(FILE_NAME))
+
+    def notify(key: str) -> None:
+        """A Windows notification (off the event loop: WinRT can take a moment); failures only logged."""
+        def show() -> None:
+            try:
+                toast.show(l10n.tr(key + ".title"), l10n.tr(key + ".text"))
+            except Exception as e:  # noqa: BLE001
+                log(f"toast {key}: {type(e).__name__}")
+        if sys.platform == "win32":
+            asyncio.get_running_loop().run_in_executor(None, show)
+
+    def stopped(keys: list[str]) -> None:
+        turns = getattr(harness, "turns", None)
+        cancel = getattr(turns, "cancel_session", None)
+        for key in keys:
+            if cancel is not None:
+                task = asyncio.ensure_future(cancel(key))
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())   # retrieved: never "unhandled"
+        notify("interrupt.stopped")
+
+    interrupts = Interrupts(pause_enabled=lambda: store.load().pause_on_input, on_stop=stopped,
+                            on_takeover=lambda keys: notify("interrupt.paused"), log=log)
+    # the user's clicks and keys in an approval answer it: they never count as taking the PC back
+    confirm = interrupts.quiet(harness.approvals.confirm)
     gate = FileGate(dictator_home=str(harness.paths.home), data_drives=lambda: store.load().data_drives)
 
     broker = ScriptBroker(permissions=store.load, backend=WindowsScriptBackend(confirm), confirm=confirm, log=log)
@@ -93,14 +119,15 @@ def install(harness: Harness) -> WinCtl:
     servers = MCPServers(harness.paths.state_file("mcp.json"), confirm=confirm, secret=harness.secrets.get, log=log,
                          remember=gate.remember, remembered_forget=harness.approvals.remembered.forget,
                          remember_downloads=lambda text: gate.remember(text, within=str(browser_download_dir())))
-    mac = MacService(broker=broker, powershell=powershell, desktop=desktop, files=gate, confirm=confirm, log=log)
+    mac = MacService(broker=broker, powershell=powershell, desktop=desktop, files=gate, confirm=confirm, log=log,
+                     interrupts=interrupts)
     macmcp = MacMCPService(servers=servers, files=gate, confirm=confirm, log=log)
     harness.register_service(mac)
     harness.register_service(macmcp)
 
     keep_awake = KeepAwake(reason=lambda: l10n.tr("keepawake.reason"), log=log)
     winctl = WinCtl(permissions=store, files=gate, servers=servers, keep_awake=keep_awake, desktop=desktop, mac=mac,
-                    macmcp=macmcp)
+                    macmcp=macmcp, interrupts=interrupts)
     harness.components["winctl"] = winctl
     harness.components["pc_files"] = gate          # contracts.PCFiles: PC files a Telegram send_file may stream
 
@@ -216,6 +243,7 @@ def install(harness: Harness) -> WinCtl:
             keep_awake.start()
 
     async def shutdown() -> None:
+        interrupts.close()
         keep_awake.stop()
         await servers.stop_all()
         driver.close()

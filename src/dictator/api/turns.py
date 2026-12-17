@@ -319,10 +319,12 @@ class Turns:
         return None
 
     async def cancel(self, chat: str, agent: str | None = None) -> bool:
-        key = chat_session_key(chat, agent)
-        run = self._runs.get(key)
+        return await self.cancel_session(chat_session_key(chat, agent))
+
+    async def cancel_session(self, session_key: str) -> bool:
+        run = self._runs.get(session_key)
         if run:
-            self._stopping.add(key)
+            self._stopping.add(session_key)
             await self.link.stop_run(run)
             return True
         return False

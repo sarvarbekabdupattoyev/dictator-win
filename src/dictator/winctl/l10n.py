@@ -28,6 +28,22 @@ _STRINGS: dict[str, dict[str, str]] = {
     "script.run_powershell": {
         "uz": "PowerShell skriptini ishga tushirish", "en": "Run a PowerShell script",
         "ru": "Запустить скрипт PowerShell"},
+    # Esc twice / the user taking the PC back (interrupt.py), shown as Windows notifications
+    "interrupt.stopped.title": {
+        "uz": "Agent to‘xtatildi", "en": "The agent was stopped", "ru": "Агент остановлен"},
+    "interrupt.stopped.text": {
+        "uz": "Esc tugmasini ikki marta bosdingiz: agentning kompyuterdagi ishi to‘xtatildi.",
+        "en": "You pressed Esc twice: the agent's work on the PC was stopped.",
+        "ru": "Вы дважды нажали Esc: работа агента на компьютере остановлена."},
+    "interrupt.paused.title": {
+        "uz": "Agent pauzada", "en": "The agent paused", "ru": "Агент на паузе"},
+    "interrupt.paused.text": {
+        "uz": "Sichqoncha yoki klaviaturadan foydalandingiz, agent kompyuterda ishlashni to‘xtatdi. Davom ettirish "
+              "uchun chatga yozing.",
+        "en": "You used the mouse or keyboard, so the agent stopped acting on the PC. Write in the chat to let it "
+              "go on.",
+        "ru": "Вы воспользовались мышью или клавиатурой, и агент перестал действовать на компьютере. Напишите в "
+              "чат, чтобы он продолжил."},
     # Script descriptions shown above the values in an approval
     "desc.show_notification": {
         "uz": "Windows bildirishnomasini ko‘rsatadi.", "en": "Shows a Windows notification.",

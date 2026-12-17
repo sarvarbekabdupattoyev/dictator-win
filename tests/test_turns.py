@@ -168,6 +168,18 @@ async def test_cancel_stops_run(setup):
     assert lines[-1]["stopped"] is True
 
 
+async def test_cancel_session_stops_any_sessions_run(setup):
+    h, turns, fake = setup
+    fake.reply = "a" * 3 + "b" * 3
+    lines = []
+    async for line in turns.message("c", "uzun ish"):
+        lines.append(line)
+        if "delta" in line:
+            assert await turns.cancel_session("telegram-chat-c")
+    assert lines[-1]["stopped"] is True
+    assert not await turns.cancel_session("telegram-chat-c")            # nothing runs any more
+
+
 async def test_files_become_uploads(setup):
     h, turns, fake = setup
     await collect(turns.message("c", "qara", files=[{"name": "a.txt", "mime_type": "text/plain", "data": b"hello"}]))
