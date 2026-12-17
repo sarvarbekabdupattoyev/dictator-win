@@ -283,6 +283,19 @@ mod inject {
     }
 }
 
+/// Events that count as input besides ours: the user's key downs (F24 is the swallowed binding), clicks, window
+/// switches. Interactive runs happen while someone may be using the PC.
+fn user_bumps(events: &[Value]) -> u64 {
+    events
+        .iter()
+        .filter(|e| {
+            (e["kind"] == "key" && e["down"] == true && e["code"] != F24)
+                || e["kind"] == "mouse"
+                || e["kind"] == "foreground"
+        })
+        .count() as u64
+}
+
 #[test]
 #[ignore = "needs an unlocked desktop; injects F24 (bound by nobody) with SendInput"]
 fn interactive_f24_is_seen_swallowed_by_policy_and_fast() {
@@ -306,9 +319,14 @@ fn interactive_f24_is_seen_swallowed_by_policy_and_fast() {
         seen.iter().all(|e| e["code"] != F24),
         "marked input reached Python: {seen:?}"
     );
+    let at_read = seen.len();
     let after_marked = helper.ok("window.input_revision", &json!({}))["revision"]
         .as_u64()
         .unwrap();
+    // events counted before the read may still be on their way: look a little longer (and count them in both
+    // windows below: an upper bound, generous on purpose)
+    let seen = helper.hook_events(Duration::from_millis(150));
+    let user = user_bumps(&seen);
     if after_marked == revision {
         eprintln!(
             "no injected key reached the hook (focus on an elevated window or a secure desktop?): needs a manual run"
@@ -316,7 +334,11 @@ fn interactive_f24_is_seen_swallowed_by_policy_and_fast() {
         helper.ok("hook.stop", &json!({}));
         return;
     }
-    assert_eq!(after_marked, revision + 1, "one AGENT down counts as input");
+    // The person at the desk may type, click or switch windows meanwhile: each of those counts too.
+    assert!(
+        (revision + 1..=revision + 1 + user).contains(&after_marked),
+        "one AGENT down counts as input ({revision} -> {after_marked}, {user} by the user)"
+    );
 
     // The user's F24, 200 times: every down and up is reported (and swallowed: it is the binding).
     let presses = 200;
@@ -324,10 +346,11 @@ fn interactive_f24_is_seen_swallowed_by_policy_and_fast() {
         assert!(inject::key(F24 as u16, true, 0));
         assert!(inject::key(F24 as u16, false, 0));
     }
-    let keys: Vec<Value> = helper
-        .hook_events(Duration::from_millis(1500))
-        .into_iter()
+    let all = helper.hook_events(Duration::from_millis(1500));
+    let keys: Vec<Value> = all
+        .iter()
         .filter(|e| e["kind"] == "key" && e["code"] == F24)
+        .cloned()
         .collect();
     assert_eq!(keys.len(), presses * 2, "every F24 down and up was reported");
     let at: Vec<u64> = keys.iter().map(|e| e["at"].as_u64().unwrap()).collect();
@@ -340,7 +363,12 @@ fn interactive_f24_is_seen_swallowed_by_policy_and_fast() {
     let revision_now = helper.ok("window.input_revision", &json!({}))["revision"]
         .as_u64()
         .unwrap();
-    assert_eq!(revision_now, after_marked, "swallowed keys are not input");
+    let late = helper.hook_events(Duration::from_millis(150));
+    let user = user_bumps(&late[at_read.min(late.len())..]);
+    assert!(
+        (after_marked..=after_marked + user).contains(&revision_now),
+        "swallowed keys are not input ({after_marked} -> {revision_now}, {user} by the user)"
+    );
 
     let status = helper.ok("hook.status", &json!({}));
     let latency = &status["latency"];

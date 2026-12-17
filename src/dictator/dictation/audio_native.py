@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import os
 import queue
+import re
 import secrets
 import threading
 from collections.abc import Callable
@@ -77,6 +78,7 @@ def _tmp_dir() -> Path:
 
 STALE_WAV_SECONDS = 600         # dictated audio a crash left in tmp: older `audio-*.wav` files go on first use
 LATE_UNLINK_SECONDS = 30.0      # a clip_save that timed out may still be written by the helper after we gave up
+_LOCAL_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 
 
 def _sweep(path: Path) -> None:
@@ -107,6 +109,7 @@ class AudioBackend:
         self.log = log or (lambda _m: None)
         self.tmp_dir = tmp_dir
         self._swept = False
+        self._noted: set[str] = set()
         self.level_callback: Callable[[float], None] | None = None
         self.meter_callback: Callable[[np.ndarray, int], None] | None = None
         self.native_open = False                       # the helper's microphone is the one that is open
@@ -130,9 +133,20 @@ class AudioBackend:
     def usable(self) -> Any | None:
         helper = self.helper
         try:
-            return helper if helper is not None and helper.use("audio") else None
+            if helper is None or not helper.use("audio"):
+                return None
+            if not _LOCAL_DRIVE.match(str(self.tmp_dir())):
+                # the helper writes clips only to a plain local path (C:\...), not a network share: Python's mic then
+                self._note("dictation microphone: DICTATOR_HOME is not on a local drive; the Python microphone is used")
+                return None
+            return helper
         except Exception:  # noqa: BLE001
             return None
+
+    def _note(self, message: str) -> None:
+        if message not in self._noted:
+            self._noted.add(message)
+            self.log(message)
 
     def tmp(self) -> Path:
         """Where clip WAVs are exchanged with the helper; the first look deletes ones a crash left behind."""

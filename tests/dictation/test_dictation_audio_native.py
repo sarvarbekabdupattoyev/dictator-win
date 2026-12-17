@@ -378,3 +378,20 @@ def test_a_clip_save_that_timed_out_is_deleted_later_too(tmp_path, monkeypatch):
             break
         time.sleep(0.02)
     assert not written[0].exists()
+
+
+def test_a_home_on_a_network_share_keeps_the_python_microphone(tmp_path):
+    class Helper:
+        def on(self, event, fn):
+            return lambda: None
+
+        def use(self, capability, wait=0.0):
+            return True
+
+    logs = []
+    backend = AudioBackend(Helper(), lambda *_: None, lambda _r: None, log=logs.append,
+                           tmp_dir=lambda: Path("//server/share/Dictator/tmp"))
+    assert backend.usable() is None and backend.usable() is None
+    assert len([m for m in logs if "local drive" in m]) == 1
+    local = AudioBackend(Helper(), lambda *_: None, lambda _r: None, tmp_dir=lambda: tmp_path)
+    assert local.usable() is not None

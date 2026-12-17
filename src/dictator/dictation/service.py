@@ -799,7 +799,7 @@ class DictationService:
         waiting = self._native_chosen() and self.native_whisper.pending()   # its GPU check: about a second
         if startable and not native and not waiting:
             self._worker_deferred = False
-            threading.Thread(target=self.worker.start, name="dictation-whisper-start", daemon=True).start()
+            threading.Thread(target=self._start_deferred_worker, name="dictation-whisper-start", daemon=True).start()
         reason = None
         if w.state == "failed":
             reason = w.error or EnginePlan.WHISPER_UNAVAILABLE
@@ -815,6 +815,13 @@ class DictationService:
             self.status.model, self.status.device = model.name, f"{device} (native)"
         self.status.languages = list(self._languages)
         self._set_status()
+
+    def _start_deferred_worker(self) -> None:
+        try:
+            self.worker.start()
+        except Exception as e:  # noqa: BLE001 - e.g. the process could not be spawned: the next refresh tries again
+            self._worker_deferred = True
+            self.log(f"dictation: faster-whisper did not start ({type(e).__name__})")
 
     def _apply_delta(self, old: DictationSettings, new: DictationSettings, delta: SettingsDelta) -> None:
         if delta.gesture:

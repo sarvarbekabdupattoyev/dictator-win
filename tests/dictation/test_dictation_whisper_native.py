@@ -446,6 +446,18 @@ def test_a_model_change_restarts_faster_whisper_with_the_new_model(tmp_path):
     assert worker.started_with == ["auto", "large-v3"]
 
 
+def test_a_deferred_worker_that_fails_to_start_is_tried_again(tmp_path, native):
+    service = service_with(tmp_path, native)
+    service._started = service._worker_deferred = True
+
+    class Broken(FakeWorker):
+        def start(self):
+            raise OSError("cannot spawn")
+    service.worker = Broken()
+    service._start_deferred_worker()
+    assert service._worker_deferred                     # the next refresh starts it again
+
+
 def test_a_failed_load_is_not_retried_until_something_changes(native):
     native.helper.fail["whisper.load"] = [NativeError("unavailable", "cannot load the Whisper model")]
     with pytest.raises(NativeError):
