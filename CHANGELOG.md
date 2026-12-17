@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-17
 
 - **Native helper (`dictator-native.exe`)**, off by default. A small Rust program next to the app does the
   time-critical work: the shortcut hook, microphone capture, pasting, keys and mouse, UI Automation and Whisper
@@ -8,6 +8,17 @@
   Python code takes over, so nothing is lost. Settings → Dictation → **Native engine** shows its state (with a Retry
   button) and an *Advanced* fold with an Automatic / On / Off switch for each part. Setup installs it to
   `{app}\bin`. Design and protocol: `docs/NATIVE_HELPER.md`.
+  Measured on a test PC: the hook answers a key press in 2–7 µs (p50), a large UI Automation tree (270 elements)
+  is read in 48 ms instead of 73. Whisper stays on faster-whisper in *Automatic*: the native engine was slower
+  there (0.66x on the CPU).
+
+- **Faster work in Windows apps.** The agent spent almost all its time on round trips to the model, not on the
+  actions (measured: 25 requests and ~70 s to arrange one window, under a second of it in the tools). Now it calls
+  the Windows app tools without searching for them first, does a whole task in one call (`steps`, up to 12
+  commands, stopping at the first failure), names a control by what it says (`--name Save --role Button`) instead
+  of taking a snapshot for a ref, and reads what an action changed from the action's own answer (`after`: the
+  window's state, dialogs that opened or closed, the element's state). `snapshot --visible` leaves out what is
+  scrolled off screen. Every step keeps the same Allow / Ask / Never rule, refusals and approval as before.
 
 ## 0.6.1 — 2026-12-07
 

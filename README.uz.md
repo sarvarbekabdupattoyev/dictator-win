@@ -11,6 +11,7 @@ Dictator — Windows uchun bepul va ochiq kodli AI agent. Unga ish stoli dasturl
 ## Dictator nimalar qila oladi?
 
 - **Windows va Chrome boshqaruvi.** Fayllar bilan ishlaydi, UI Automation orqali dasturlarda amallar bajaradi, Chrome’da internetdan ma’lumot qidiradi, Outlook taqvimi va eslatmalar bilan ishlaydi.
+- **Ilovalarda tez ishlash.** Agent butun vazifani bitta chaqiruvda bajaradi (12 tagacha qadam, birinchi xatoda to‘xtaydi), tugmani nomi bo‘yicha topadi va nima o‘zgarganini amal javobining o‘zidan o‘qiydi — modelga ancha kam murojaat qiladi. Rust’da yozilgan ixtiyoriy tezkor dvigatel diktovka qisqartmasi, mikrofon va UI Automation ishini bajaradi.
 - **Docker izolyatsiyasi.** Hermes Docker Desktop orqali alohida ish maydoni va sozlanadigan tarmoq ruxsatiga ega Debian konteynerida ishlaydi. Mahalliy rejimda agent Windows foydalanuvchisi huquqlaridan foydalanadi.
 - **Telegram akkaunti va bot.** Ulangan akkauntning ruxsat etilgan chatlaridan xabarlarni qidiradi, xulosa qiladi va javob beradi. Kompyuter ishlab turganda shaxsiy botingizdan topshiriq yuborishingiz mumkin.
 - **Deep Memory va interaktiv graf.** Funksiya yoqilganda Hindsight va PostgreSQL ajratilgan faktlar va xotira grafini shu kompyuterda saqlaydi. Bulut modelini tanlasangiz, faktlarni ajratish uchun suhbat parchalari provayderga yuborilishi mumkin.
@@ -23,7 +24,7 @@ Fikr va takliflar uchun [GitHub Issues](../../issues), [email](mailto:abdupattoy
 ## O'rnatish
 
 [**Releases**](../../releases/latest) sahifasidan `Dictator-Setup-<versiya>.exe` ni yuklab oling va ishga tushiring
-(Windows 10 1809+ yoki Windows 11, 64-bit). Setup.exe kichik (~4 MB); kerakli hamma narsani o'zi yuklaydi.
+(Windows 10 1809+ yoki Windows 11, 64-bit). Setup.exe kichik (~6 MB); kerakli hamma narsani o'zi yuklaydi.
 O'rnatuvchi o'zbek, ingliz va rus tillarida ishlaydi.
 
 O'rnatuvchi ketma-ketligi:
