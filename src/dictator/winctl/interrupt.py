@@ -14,7 +14,9 @@ to take the PC back from an agent at once, without finding a Stop button.
   cancelled (its turn ends as if Stop was pressed), a running PowerShell script is killed, and no further desktop
   or PowerShell call of that run is taken.
 - Any other key, a mouse button, or MOVE_PX of cursor travel: **takeover** (when the user's `pauseOnInput` switch
-  is on, the default). The runs that used the PC are paused: their next desktop or PowerShell call is refused with
+  is on, the default). Not in Dictator's own windows: keys while one of them is in front and the mouse over one of
+  them are the user talking to Dictator (a new message, an approval, the Stop button), not taking the PC back; Esc
+  twice still stops there. A held key's auto-repeat is one press. The runs that used the PC are paused: their next desktop or PowerShell call is refused with
   a message telling the model to stop and ask, and typing in progress stops before its next batch of keys. A pause
   lasts for that run only: the user's next message starts a new run, which is free again.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import os
 import queue
 import sys
 import threading
@@ -65,15 +68,23 @@ class Arbiter:
         self.move_px = move_px
         self._esc_at: float | None = None
         self._travel = 0.0
+        self._held: set[int] = set()
 
     def reset(self) -> None:
         self._esc_at = None
         self._travel = 0.0
+        self._held.clear()
 
-    def key(self, vk: int, extra: int, at: float) -> Verdict | None:
-        """A key went down (repeats included: they come from a key the user holds)."""
+    def key(self, vk: int, extra: int, at: float, down: bool = True) -> Verdict | None:
+        """A key went down (or up). Auto-repeat of a held key is not a new press."""
         if extra in (AGENT_MARKER, VOICE_MARKER):
             return None
+        if not down:
+            self._held.discard(vk)
+            return None
+        if vk in self._held:
+            return None
+        self._held.add(vk)
         if vk == ESC:
             if self._esc_at is not None and 0 <= at - self._esc_at <= self.stop_window:
                 self._esc_at = None
@@ -81,6 +92,10 @@ class Arbiter:
             self._esc_at = at
             return Verdict("takeover", "esc")
         return Verdict("takeover", "key")
+
+    @property
+    def held(self) -> frozenset[int]:
+        return frozenset(self._held)
 
     def button(self, at: float) -> Verdict:
         return Verdict("takeover", "mouse")
@@ -97,9 +112,11 @@ class InputWatch:
     """The Windows side: a WH_KEYBOARD_LL hook and a mouse poll on one thread, running only between arm() and
     disarm(). Verdicts go to `on_verdict` on that thread."""
 
-    def __init__(self, on_verdict: Callable[[Verdict], None], log: Callable[[str], None] = lambda m: None):
+    def __init__(self, on_verdict: Callable[[Verdict], None], log: Callable[[str], None] = lambda m: None,
+                 own_pid: int | None = None):
         self.on_verdict = on_verdict
         self.log = log
+        self.own_pid = os.getpid() if own_pid is None else own_pid
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -151,17 +168,31 @@ class InputWatch:
         user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
                                         wintypes.UINT]
         user32.GetAsyncKeyState.restype = ctypes.c_short
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = [wintypes.POINT]
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
-        keys: queue.SimpleQueue[tuple[int, int]] = queue.SimpleQueue()
-        wm_keydown, wm_syskeydown = 0x0100, 0x0104
+        keys: queue.SimpleQueue[tuple[int, int, bool]] = queue.SimpleQueue()
+        downs, ups = (0x0100, 0x0104), (0x0101, 0x0105)     # WM_(SYS)KEYDOWN, WM_(SYS)KEYUP
 
         def proc(code: int, wparam: int, lparam: int) -> int:
             # keep it short: Windows drops an LL hook whose callback is slow
-            if code == 0 and wparam in (wm_keydown, wm_syskeydown):
+            if code == 0 and (wparam in downs or wparam in ups):
                 info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                keys.put((int(info.vkCode), int(info.dwExtraInfo)))
+                keys.put((int(info.vkCode), int(info.dwExtraInfo), wparam in downs))
             return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        def owned(hwnd: int | None) -> bool:
+            """A window of Dictator itself (its chat, an approval, Settings)."""
+            if not hwnd:
+                return False
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(user32.GetAncestor(hwnd, 2) or hwnd, ctypes.byref(pid))  # GA_ROOT
+            return pid.value == self.own_pid
 
         callback = HOOKPROC(proc)
         hook = user32.SetWindowsHookExW(13, callback, kernel32.GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
@@ -183,21 +214,32 @@ class InputWatch:
                     user32.DispatchMessageW(ctypes.byref(msg))
                 now = time.monotonic()
                 verdicts: list[Verdict | None] = []
+                typing_to_us = None
                 while True:
                     try:
-                        vk, extra = keys.get_nowait()
+                        vk, extra, down = keys.get_nowait()
                     except queue.Empty:
                         break
-                    verdicts.append(arbiter.key(vk, extra, now))
+                    verdict = arbiter.key(vk, extra, now, down)
+                    if verdict is not None and verdict.kind == "takeover":
+                        if typing_to_us is None:
+                            typing_to_us = owned(user32.GetForegroundWindow())
+                        if typing_to_us:
+                            continue            # typing to Dictator itself; Esc twice still stops
+                    verdicts.append(verdict)
+                for vk in arbiter.held:     # a key-up the hook never saw (secure desktop...) must not stick
+                    if not user32.GetAsyncKeyState(vk) & 0x8000:
+                        arbiter.key(vk, 0, now, False)
                 if user32.GetCursorPos(ctypes.byref(point)):
-                    if last is not None:
+                    over_us = owned(user32.WindowFromPoint(point))
+                    if last is not None and not over_us:
                         verdicts.append(arbiter.moved(point.x - last[0], point.y - last[1], now))
                     last = (point.x, point.y)
-                for vk in _BUTTONS:
-                    down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
-                    if down and vk not in held:
-                        verdicts.append(arbiter.button(now))
-                    held = (held | {vk}) if down else (held - {vk})
+                    for vk in _BUTTONS:
+                        down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
+                        if down and vk not in held and not over_us:
+                            verdicts.append(arbiter.button(now))
+                        held = (held | {vk}) if down else (held - {vk})
                 for verdict in verdicts:
                     if verdict is not None:
                         try:
@@ -347,21 +389,32 @@ class Interrupts:
 
     # --- the user's input (on the watch thread) ---
     def verdict(self, verdict: Verdict) -> None:
-        if verdict.kind == "takeover" and not self.pause_enabled():
-            return
         with self._lock:
             now = self.now()
             if verdict.kind == "takeover" and (self._asking or now < self._quiet_until):
                 return
             cutoff = now - self.grace
-            keys = [k for k, r in self._runs.items() if r.busy or r.seen > cutoff]
+            keys = []
+            for key, r in self._runs.items():
+                old = self._halts.get(key)
+                if not (r.busy or r.seen > cutoff):
+                    continue
+                if old is not None and old.run == r.run and (old.kind == "stop" or verdict.kind == "takeover"):
+                    continue                    # already halted at least this hard
+                keys.append(key)
+        # the switch is a file read: only when a takeover would halt something new (and outside the lock)
+        if not keys or (verdict.kind == "takeover" and not self.pause_enabled()):
+            return
+        with self._lock:
             fresh = []
             for key in keys:
+                run = self._runs.get(key)
+                if run is None:
+                    continue
                 old = self._halts.get(key)
-                run = self._runs[key].run
-                if old is not None and old.run == run and (old.kind == "stop" or verdict.kind == "takeover"):
-                    continue                    # already halted at least this hard
-                self._halts[key] = _Halt(run, verdict.kind, now)
+                if old is not None and old.run == run.run and (old.kind == "stop" or verdict.kind == "takeover"):
+                    continue
+                self._halts[key] = _Halt(run.run, verdict.kind, now)
                 fresh.append(key)
             tasks = [t for k in fresh for t in self._tasks.get(k, ())] if verdict.kind == "stop" else []
             loop = self._loop

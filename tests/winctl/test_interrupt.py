@@ -21,33 +21,49 @@ from dictator.winctl.interrupt import (
 
 # --- Arbiter ------------------------------------------------------------------------------------------------------
 
+def press(a, vk, at, extra=0):
+    """A full press: down, then up."""
+    verdict = a.key(vk, extra, at, True)
+    a.key(vk, extra, at + 0.05, False)
+    return verdict
+
+
 def test_two_user_esc_presses_within_a_second_stop():
     a = Arbiter()
-    assert a.key(ESC, 0, 10.0) == Verdict("takeover", "esc")
-    assert a.key(ESC, 0, 10.8) == Verdict("stop", "esc")
+    assert press(a, ESC, 10.0) == Verdict("takeover", "esc")
+    assert press(a, ESC, 10.8) == Verdict("stop", "esc")
 
 
 def test_esc_presses_further_apart_only_take_over():
     a = Arbiter()
-    a.key(ESC, 0, 10.0)
-    assert a.key(ESC, 0, 11.5) == Verdict("takeover", "esc")
-    assert a.key(ESC, 0, 12.0) == Verdict("stop", "esc")      # the second of a new pair
+    press(a, ESC, 10.0)
+    assert press(a, ESC, 11.5) == Verdict("takeover", "esc")
+    assert press(a, ESC, 12.0) == Verdict("stop", "esc")      # the second of a new pair
+
+
+def test_holding_esc_down_is_one_press_not_two():
+    a = Arbiter()
+    assert a.key(ESC, 0, 1.0) == Verdict("takeover", "esc")
+    for i in range(1, 20):                                   # auto-repeat while it is held
+        assert a.key(ESC, 0, 1.0 + i * 0.03) is None
+    a.key(ESC, 0, 1.7, False)
+    assert press(a, ESC, 1.9) == Verdict("stop", "esc")       # released and pressed again: the second press
 
 
 def test_the_agents_own_and_dictations_keys_never_count():
     a = Arbiter()
     for extra in (AGENT_MARKER, VOICE_MARKER):
-        assert a.key(ESC, extra, 1.0) is None
-        assert a.key(ESC, extra, 1.1) is None
-        assert a.key(0x41, extra, 1.2) is None
-    assert a.key(ESC, 0, 1.3) == Verdict("takeover", "esc")    # the agent's Esc did not arm the pair
+        assert press(a, ESC, 1.0, extra) is None
+        assert press(a, ESC, 1.1, extra) is None
+        assert press(a, 0x41, 1.2, extra) is None
+    assert press(a, ESC, 1.3) == Verdict("takeover", "esc")    # the agent's Esc did not arm the pair
 
 
 def test_an_esc_injected_by_the_agent_between_two_user_presses_does_not_break_the_pair():
     a = Arbiter()
-    a.key(ESC, 0, 1.0)
-    a.key(ESC, AGENT_MARKER, 1.2)
-    assert a.key(ESC, 0, 1.5) == Verdict("stop", "esc")
+    press(a, ESC, 1.0)
+    press(a, ESC, 1.2, AGENT_MARKER)
+    assert press(a, ESC, 1.5) == Verdict("stop", "esc")
 
 
 def test_other_keys_and_buttons_take_over():
