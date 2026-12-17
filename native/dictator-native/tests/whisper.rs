@@ -41,10 +41,17 @@ struct Helper {
 
 impl Helper {
     fn start() -> Self {
+        // DICTATOR_NATIVE_TEST_LOG=1 (CI sets it): the helper's log goes to the test run's stderr, so a test that
+        // times out shows what the helper was doing (it logs no user content).
+        let log = if std::env::var_os("DICTATOR_NATIVE_TEST_LOG").is_some() {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        };
         let mut child = Command::new(EXE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(log)
             .spawn()
             .expect("spawn helper");
         let stdin = child.stdin.take();

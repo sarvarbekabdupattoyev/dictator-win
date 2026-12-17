@@ -98,13 +98,33 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Tests
+        env:
+          DICTATOR_NATIVE_TEST_LOG: "1"     # a Whisper test that times out shows the helper's log
         run: cargo test --locked
 
       - name: Release build
+        if: ${{ !cancelled() }}
         run: cargo build --locked --release
 
       - name: The release exe needs no C runtime DLL
+        if: ${{ !cancelled() }}
         run: cargo test --locked --release --test runtime_deps
+
+      - name: Whisper as it ships (the release exe transcribes the fixture)
+        if: ${{ !cancelled() }}
+        env:
+          DICTATOR_NATIVE_TEST_LOG: "1"
+        run: cargo test --locked --release --test whisper
+
+      - name: How whisper.cpp was compiled (runtime library, optimization)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Get-ChildItem target/*/build/whisper-rs-sys-*/out/build/CMakeCache.txt | ForEach-Object {
+            Write-Host "--- $($_.FullName)"
+            Select-String -Path $_.FullName -Pattern '^CMAKE_C(XX)?_FLAGS(_RELEASE|_RELWITHDEBINFO)?:', '^CMAKE_BUILD_TYPE', '^CMAKE_MSVC_RUNTIME_LIBRARY', '^CMAKE_GENERATOR:', '^GGML_(NATIVE|AVX2|OPENMP)' |
+              ForEach-Object { $_.Line }
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -135,6 +155,9 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
+      # A short build folder: MSBuild's file tracker cannot write past 260 characters, and whisper.cpp's shader
+      # generator is a CMake project inside a project inside cargo's build folder.
+      CARGO_TARGET_DIR: C:\t
     defaults:
       run:
         working-directory: native
@@ -166,5 +189,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dictator-native-gpu-vulkan
-          path: native/target/release/dictator-native.exe
+          path: C:\t\release\dictator-native.exe
           if-no-files-found: error
