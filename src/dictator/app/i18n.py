@@ -888,6 +888,27 @@ STRINGS.update({
 
 # work while the PC is locked
 STRINGS.update({
+    "win.acting.title": {"uz": "Agent ishlayotganda", "en": "While the agent works", "ru": "Пока агент работает"},
+    "win.acting.hint": {"uz": "Agent kompyuterni boshqarayotganda Esc tugmasini ikki marta bossangiz, u darhol "
+                              "to‘xtaydi: ochiq PowerShell skripti ham o‘chiriladi. Bu doim yoqiq.",
+                        "en": "While the agent uses the PC, press Esc twice and it stops at once, a running "
+                              "PowerShell script included. This is always on.",
+                        "ru": "Пока агент управляет компьютером, дважды нажмите Esc, и он сразу остановится, "
+                              "вместе с запущенным скриптом PowerShell. Это включено всегда."},
+    "win.acting.pause": {"uz": "Sichqoncha yoki klaviaturaga tegsam, agent pauza qilsin (keyingi xabarimgacha)",
+                         "en": "Pause the agent when I use the mouse or keyboard (until my next message)",
+                         "ru": "Ставить агента на паузу, когда я трогаю мышь или клавиатуру (до моего "
+                               "следующего сообщения)"},
+    "win.acting.instant": {"uz": "Tezkor buyruqlar: «pastga», «keyingi tab», «notepadni och» modelsiz bajarilsin",
+                           "en": "Instant commands: \u201cscroll down\u201d, \u201cnext tab\u201d, \u201copen "
+                                 "Notepad\u201d run without the model",
+                           "ru": "Быстрые команды: «вниз», «следующая вкладка», «открой блокнот» без модели"},
+    "win.acting.instant_hint": {"uz": "Faqat butun xabar shunday buyruq bo‘lsa va faqat o‘zingiz yozganda (bu "
+                                      "oyna yoki o‘z Telegram botingiz). Ruxsat qoidalari va so‘rovlar o‘z kuchida.",
+                                "en": "Only when the whole message is such a command, and only from you (this "
+                                      "window or your own Telegram bot). Your rules and approvals still apply.",
+                                "ru": "Только когда всё сообщение — такая команда, и только от вас (это окно или "
+                                      "ваш Telegram-бот). Правила и подтверждения действуют как обычно."},
     "win.locked.title": {"uz": "Kompyuter qulflanganda", "en": "While the PC is locked", "ru": "Когда компьютер заблокирован"},
     "win.locked.hint": {"uz": "Kompyuterni qulflab (Win+L) ketsangiz ham agent ishlayveradi: Chrome, PowerShell, "
                               "fayllar, Telegram, bot va rejalashtirilgan vazifalar. Buni haqiqiy qulf ostida "

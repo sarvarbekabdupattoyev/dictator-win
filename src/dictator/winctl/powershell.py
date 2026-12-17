@@ -87,6 +87,15 @@ def script_key(script: str) -> str:
     return "powershell\x1f" + hashlib.sha256(script.encode("utf-8")).hexdigest()
 
 
+async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
+    """Kill the script's process tree and wait for it, so its pipes close cleanly."""
+    await asyncio.to_thread(_kill_tree, proc.pid)
+    try:
+        await asyncio.wait_for(proc.wait(), 5)
+    except TimeoutError:
+        pass
+
+
 def _kill_tree(pid: int) -> None:
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -113,6 +122,9 @@ async def run_script(script: str, timeout: int) -> dict[str, Any]:
             cwd=str(Path.home()), creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.CancelledError:      # the user pressed Esc twice (or the turn was stopped): kill it too
+            await asyncio.shield(_kill_and_reap(proc))
+            raise
         except TimeoutError:
             await asyncio.to_thread(_kill_tree, proc.pid)
             try:
@@ -144,7 +156,9 @@ class PowerShellTool:
     elevated: Callable[[], bool] = is_elevated
     log: Callable[[str], None] = lambda message: None
 
-    async def call(self, args: dict[str, Any], *, chat: str | None = None, tainted: bool = False) -> dict[str, Any]:
+    async def call(self, args: dict[str, Any], *, chat: str | None = None, tainted: bool = False,
+                   halted: Callable[[], str | None] | None = None) -> dict[str, Any]:
+        """`halted()`: why the run may no longer act (the user stopped or paused it), checked once approved."""
         perms = self.permissions()
         if perms is None or not perms.enabled:
             raise PowerShellError("Windows scripts are turned off in Dictator")
@@ -164,6 +178,8 @@ class PowerShellTool:
                 allow_always=not tainted, remote_ok=True, chat=chat))
             if result.answer != "approved":
                 raise PowerShellError("The user declined this request.")
+            if halted is not None and (reason := halted()):    # stopped or paused while the approval waited
+                raise PowerShellError(reason)
         self.log(f"run_powershell running ({len(script)} chars, {timeout} s)")
         result = await self.runner(script, timeout)
         self.log(f"run_powershell ← exit {result.get('exit_code')}")

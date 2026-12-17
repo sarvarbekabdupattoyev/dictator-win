@@ -260,7 +260,13 @@ driver's, line for line (`_short`, `_line`, role names, key order); a snapshot's
 any helper error falls back to Python for that command (a helper `timeout` is a `DesktopError`: asking again could
 repeat a wait). Refs belong to whoever made the snapshot, and a helper snapshot's elements cannot be used by Python's
 ACT commands, so `snapshot` and `find` stayed Python (`native_refs=False`) until T08 moved the act side; `get`, `is`
-and `screenshot` go native only for refs the helper made.
+and `screenshot` go native only for refs the helper made. `screenshot` (both sides, 0.8.0) blacks out the window's
+UIA `IsPassword` fields before the PNG is encoded: looked up before and after the capture, both answers masked with a
+3 px pad (`capture::capture_masked`, `capture.capture_window(hide=...)`); a failed lookup, a window that moved, or
+password fields in a window Windows scales (`capture::scaled_by_windows`) mean no picture, and the answer carries
+`masked` (fields). `input.halt` (quick, answered on the reader thread) bumps a counter that the act side's send
+guard checks before every `SendInput` batch: Python calls it when the user stops (Esc twice) or takes over, so an
+agent `type`/`press` running in the helper stops at its next batch.
 
 UI Automation, act side (T08): `uia.run` also takes `stdin` and runs click, right-click, type, set-value, clear, focus,
 select, toggle/check/uncheck, expand/collapse, scroll, scroll-to, press, the window commands (focus/minimize/maximize/

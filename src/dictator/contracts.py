@@ -117,6 +117,8 @@ class ToolContext:
     source: str = "chat"              # chat | hook | watch | schedule | task
     acting: bool = False              # a run of a watch the user set to act is in progress here (proxy guard)
     plan: bool = False                # a /plan turn is running in this session: read-only, writes are refused
+    run_started: float = 0.0          # time.time() the session's current run began (0.0: unknown); tells one run
+                                      # from the next, e.g. a pause the user set by taking the PC back (winctl)
 
     def __post_init__(self) -> None:
         if not self.plan and in_plan_turn(self.session_key):
@@ -243,9 +245,16 @@ TurnLine = dict[str, Any]   # one NDJSON line: {"delta":..}, {"progress":..}, {"
 class TurnService(Protocol):
     def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                 audio: bytes | None = None, own: str | None = None, agent: str | None = None,
-                plan: bool = False, temporary: bool = False) -> AsyncIterator[TurnLine]: ...
+                plan: bool = False, temporary: bool = False, instant: bool = False) -> AsyncIterator[TurnLine]:
+        """`instant`: `text` is the user's own words (the app's chat, their own bot chat), so a whole-message
+        instant command ("scroll down", "next tab", "open Notepad") may run without the model."""
+        ...
 
     async def cancel(self, chat: str, agent: str | None = None) -> bool: ...
+
+    async def cancel_session(self, session_key: str) -> bool:
+        """Stop the run in progress of any session (a chat's, a task's, an automation's) as Stop does."""
+        ...
 
     async def reset(self, chat: str, agent: str | None = None) -> None: ...
 

@@ -108,6 +108,10 @@ to its own optional group in `pyproject.toml`, and talks to other areas only thr
   user turns it off in Settings → Agent computer → Lockdown. Unlike upstream there is no daily request limit
   (removed in 0.6.1): the proxy only counts requests.
 - Telethon session string is a full account credential: DPAPI only, never in config, journal or the container.
+- The user can always take the PC back (`winctl/interrupt.py`): Esc twice stops every run that used the PC, and
+  their own mouse or keys pause those runs until the next one. Window screenshots black out UIA password fields
+  before encoding and are refused when the fields can't be told. Instant commands (`winctl/instant.py`) run only
+  for the user's own words (`TurnService.message(instant=True)`) and through the same `DesktopControl` checks.
 
 ## Packaging (Windows installer)
 

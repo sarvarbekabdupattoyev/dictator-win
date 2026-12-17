@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import ctypes
 import os
 import re
@@ -24,7 +25,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from .desktop import DesktopError, Parsed, Target, launch_refusal
+from .desktop import DesktopError, Parsed, Target, halt_check, launch_refusal
 from .settle import WindowState
 from .winutil import process_elevated, process_path
 
@@ -682,12 +683,27 @@ class UIADriver:
         else:
             win = self._target_windows(parsed)[0]
             hwnd, title = win["hwnd"], win["title"]
-        width, height, png = capture_window(hwnd)
+        asked: list[bool] = []
+
+        def hide() -> list[tuple[int, int, int, int]]:     # a lazy tree is asked twice on the first look only
+            rects = password_rects(hwnd, retry=not asked)
+            asked.append(True)
+            return rects
+
+        with _physical_pixels():         # the picture, the window and UIA's rectangles in the same pixels
+            try:
+                width, height, png, masked = capture_window(hwnd, hide=hide)
+            except OSError as e:
+                raise DesktopError(f"no screenshot: {e}", retry="safe") from None
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
         path = self.screenshot_dir / f"window-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.png"
         path.write_bytes(png)
-        return {"path": str(path), "width": width, "height": height, "bytes": len(png), "title": _short(title, 120),
-                "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file."}
+        out = {"path": str(path), "width": width, "height": height, "bytes": len(png), "title": _short(title, 120),
+               "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file."}
+        if masked:
+            out["masked"] = masked
+            out["note"] += f" {masked} password field(s) are blacked out."
+        return out
 
     # --- interaction ---------------------------------------------------
     def _one_ref(self, parsed: Parsed) -> str:
@@ -1130,6 +1146,60 @@ class _PropIds(dict):
 
 
 _P = _PropIds()
+
+
+SCREENSHOT_BLIND = ("no screenshot: UI Automation could not say where this window's password fields are, and a "
+                    "picture is only taken when they can be blacked out. Read the window with snapshot instead.")
+SCREENSHOT_SCALED = ("no screenshot: Windows scales this window (the app isn't DPI aware), so its password fields "
+                     "can't be blacked out exactly. Read the window with snapshot instead.")
+# Windows whose accessibility tree is built on the first question: an empty answer is asked once more.
+_LAZY_TREES = ("Chrome_WidgetWin_1", "MozillaWindowClass")
+
+
+def password_rects(hwnd: int, *, retry: bool = True) -> list[tuple[int, int, int, int]]:
+    """Screen rectangles of every password field in a window (UIA IsPassword). Raises DesktopError when UI Automation
+    can't tell, or when the fields can't be placed on the picture: then no picture may be taken."""
+    import win32gui  # type: ignore[import-not-found]
+
+    from .capture import scaled_by_windows
+    rects = _find_password_rects(hwnd)
+    if not rects and retry and win32gui.GetClassName(hwnd) in _LAZY_TREES:
+        time.sleep(0.2)
+        rects = _find_password_rects(hwnd)
+    if rects and scaled_by_windows(hwnd):
+        raise DesktopError(SCREENSHOT_SCALED, retry="no")
+    return rects
+
+
+def _find_password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
+    import uiautomation as auto
+    try:
+        ia = auto.uiautomation._AutomationClient.instance().IUIAutomation
+        found = ia.ElementFromHandle(hwnd).FindAll(4, ia.CreatePropertyCondition(_P["IsPassword"], True))
+        if found is None:
+            raise OSError("FindAll gave no answer")
+        rects = []
+        for i in range(found.Length):
+            r = found.GetElement(i).CurrentBoundingRectangle
+            rects.append((int(r.left), int(r.top), int(r.right), int(r.bottom)))
+        return rects
+    except Exception as e:  # noqa: BLE001 - any failure means "can't tell": refuse the picture
+        raise DesktopError(SCREENSHOT_BLIND, retry="no") from e
+
+
+@contextlib.contextmanager
+def _physical_pixels():
+    """This thread per-monitor DPI aware while it lasts, so GetWindowRect, PrintWindow and UIA agree on pixels."""
+    import ctypes
+    user32 = ctypes.WinDLL("user32")             # its own prototypes: the shared windll ones stay untouched
+    user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    old = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # PER_MONITOR_AWARE_V2
+    try:
+        yield
+    finally:
+        if old:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old))
 _CACHED_NAMES = ("Name", "ControlType", "AutomationId", "ClassName", "BoundingRectangle", "IsEnabled", "IsOffscreen",
                  "HasKeyboardFocus", "IsKeyboardFocusable", "IsPassword", "ProcessId",
                  "IsInvokePatternAvailable", "IsTogglePatternAvailable", "IsValuePatternAvailable",
@@ -1297,7 +1367,8 @@ def resolve_launch_target(target: str, *, which: Callable[..., str | None] | Non
 _VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "cmd": 0x5B, "enter": 0x0D,
        "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08, "delete": 0x2E,
        "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "up": 0x26,
-       "down": 0x28, "left": 0x25, "right": 0x27, "apps": 0x5D, "menu": 0x5D, "printscreen": 0x2C}
+       "down": 0x28, "left": 0x25, "right": 0x27, "apps": 0x5D, "menu": 0x5D, "printscreen": 0x2C,
+       "plus": 0xBB, "equals": 0xBB, "minus": 0xBD}     # the =/+ and -/_ keys (VK_OEM_PLUS, VK_OEM_MINUS)
 _VK.update({f"f{i}": 0x6F + i for i in range(1, 25)})
 _MODIFIERS = {0x11, 0x10, 0x12, 0x5B}
 # Chords that reach the secure desktop or the shell's lock/sign-out paths, or open something that starts programs
@@ -1364,6 +1435,7 @@ def _send(inputs: list[_INPUT], guard: Callable[[], None] | None = None) -> None
     """One SendInput batch, right after the checks: the PC isn't locked and `guard` (the pinned window is still
     the one in front) passes."""
     from .winutil import session_locked
+    halt_check()           # the user pressed Esc twice or took the PC back: no more keys
     if session_locked():   # keys would land in the lock screen's password box
         raise DesktopError(LOCKED_KEYBOARD, retry="safe")
     if guard is not None:
@@ -1420,6 +1492,7 @@ def send_chord(chord: str, guard: Callable[[], None] | None = None) -> None:
     codes = parse_chord(chord)       # the policy check stays here, in Python, before anything is sent
     helper = _native_helper()
     if helper is not None:
+        halt_check()
         if guard is not None:
             guard()
         if _native_call(helper, "input.chord", {"chord": chord, "source": "agent"}, 3.0):
@@ -1470,6 +1543,7 @@ def send_text(text: str, guard: Callable[[], None] | None = None) -> None:
     if helper is not None:
         sent_any = False
         for piece in text_pieces(text):
+            halt_check()
             if guard is not None:
                 guard()         # before every batch: focus moving away stops the typing
             if not _native_call(helper, "input.text", {"text": piece, "source": "agent"}, 5.0):

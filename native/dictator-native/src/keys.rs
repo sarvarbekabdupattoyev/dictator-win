@@ -74,6 +74,8 @@ fn named_key(name: &str) -> Option<u16> {
         "right" => 0x27,
         "apps" | "menu" => 0x5D,
         "printscreen" => 0x2C,
+        "plus" | "equals" => 0xBB, // VK_OEM_PLUS: the =/+ key (`uia.py` _VK)
+        "minus" => 0xBD,           // VK_OEM_MINUS
         _ => return function_key(name),
     })
 }
@@ -220,6 +222,9 @@ mod tests {
         assert_eq!(parse_chord("enter").unwrap(), vec![0x0D]);
         assert_eq!(parse_chord("f24").unwrap(), vec![0x87]);
         assert_eq!(parse_chord("5").unwrap(), vec![0x35]);
+        assert_eq!(parse_chord("ctrl+plus").unwrap(), vec![0x11, 0xBB]);
+        assert_eq!(parse_chord("ctrl+equals").unwrap(), vec![0x11, 0xBB]);
+        assert_eq!(parse_chord("ctrl+minus").unwrap(), vec![0x11, 0xBD]);
     }
 
     #[test]

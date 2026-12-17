@@ -15,6 +15,7 @@ from ..contracts import ConfirmRequest, ConfirmResult, ToolContext, ToolResult
 from .desktop import DesktopControl
 from .desktop import tools as desktop_tools
 from .files import FileGate, FileGateError, TextPreview
+from .interrupt import Interrupts
 from .mcp_client import MCPError
 from .mcp_servers import MCPServers
 from .powershell import TOOL as POWERSHELL_TOOL
@@ -43,6 +44,10 @@ def _fence() -> str:
     return secrets.token_hex(4)
 
 
+def _key(ctx: ToolContext) -> str:
+    return ctx.session_key or "unattributed"
+
+
 def _parse(text: str) -> Any:
     try:
         return json.loads(text)
@@ -59,6 +64,7 @@ class MacService:
     files: FileGate
     confirm: Confirm
     log: Callable[[str], None] = lambda m: None
+    interrupts: Interrupts | None = None     # Esc twice stops, the user's own input pauses (interrupt.py)
 
     name: str = "mac"
     timeout: int = 800          # approval (≤170 s) + run_powershell (≤600 s)
@@ -82,16 +88,36 @@ class MacService:
                 return ToolResult(ok=False, error=text)
             return ToolResult(ok=True, result=text, fence=_fence() if action in UNTRUSTED_SCRIPTS else None)
         if action == "run_powershell":
+            halt = self._halted(ctx)
+            if halt:
+                return ToolResult(ok=False, error=halt)
             try:
-                result = await self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted)
+                call = self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted,
+                                            halted=lambda: self._halted(ctx))
+                result = await self._acting(ctx, call, screen=False)
             except PowerShellError as e:
                 self.log(f"run_powershell ← {e}")
                 return ToolResult(ok=False, error=str(e))
+            except asyncio.CancelledError:
+                halt = self._halted(ctx)
+                task = asyncio.current_task()
+                if halt and task is not None and not task.cancelling():   # Esc twice killed the script, not us
+                    self.log("run_powershell ← stopped by the user")
+                    return ToolResult(ok=False, error=halt)
+                raise
             if not ctx.tainted:     # a session that read others' text doesn't hand out file grants
                 self.files.remember(json.dumps(result, ensure_ascii=False))
             return ToolResult(ok=True, result=result, fence=_fence())
         if action in ("get_windows_guide", "inspect_windows_apps", "operate_windows_apps"):
-            text, is_error = await self.desktop.call(action, args, chat=ctx.chat, tainted=ctx.tainted)
+            halted = None
+            if self.interrupts is not None and action != "get_windows_guide":
+                halted = lambda: self._halted(ctx)  # noqa: E731
+            call = self.desktop.call(action, args, chat=ctx.chat, tainted=ctx.tainted, halted=halted)
+            if action == "operate_windows_apps" and self.interrupts is not None:
+                with self.interrupts.acting(_key(ctx), ctx.run_started):
+                    text, is_error = await call
+            else:
+                text, is_error = await call
             if is_error:
                 parsed = _parse(text)
                 if isinstance(parsed, dict):
@@ -105,6 +131,18 @@ class MacService:
             except FileGateError as e:
                 return ToolResult(ok=False, error=str(e))
         return ToolResult(ok=False, error=f"unknown mac action {action}")
+
+    def _halted(self, ctx: ToolContext) -> str | None:
+        return self.interrupts.halted(_key(ctx), ctx.run_started) if self.interrupts is not None else None
+
+    async def _acting(self, ctx: ToolContext, coro: Awaitable[Any], *, screen: bool = True) -> Any:
+        """Run `coro` as the run's PC work: the input watch is armed and Esc twice cancels it."""
+        if self.interrupts is None:
+            return await coro
+        with self.interrupts.acting(_key(ctx), ctx.run_started, screen=screen):
+            task = asyncio.ensure_future(coro)
+            self.interrupts.track(_key(ctx), task)
+            return await task
 
     async def _read_file(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         raw = args.get("path")

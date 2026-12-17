@@ -28,6 +28,67 @@ _STRINGS: dict[str, dict[str, str]] = {
     "script.run_powershell": {
         "uz": "PowerShell skriptini ishga tushirish", "en": "Run a PowerShell script",
         "ru": "Запустить скрипт PowerShell"},
+    # Esc twice / the user taking the PC back (interrupt.py), shown as Windows notifications
+    "interrupt.stopped.title": {
+        "uz": "Agent to‘xtatildi", "en": "The agent was stopped", "ru": "Агент остановлен"},
+    "interrupt.stopped.text": {
+        "uz": "Esc tugmasini ikki marta bosdingiz: agentning kompyuterdagi ishi to‘xtatildi.",
+        "en": "You pressed Esc twice: the agent's work on the PC was stopped.",
+        "ru": "Вы дважды нажали Esc: работа агента на компьютере остановлена."},
+    "interrupt.paused.title": {
+        "uz": "Agent pauzada", "en": "The agent paused", "ru": "Агент на паузе"},
+    "interrupt.paused.text": {
+        "uz": "Sichqoncha yoki klaviaturadan foydalandingiz, agent kompyuterda ishlashni to‘xtatdi. Davom ettirish "
+              "uchun chatga yozing.",
+        "en": "You used the mouse or keyboard, so the agent stopped acting on the PC. Write in the chat to let it "
+              "go on.",
+        "ru": "Вы воспользовались мышью или клавиатурой, и агент перестал действовать на компьютере. Напишите в "
+              "чат, чтобы он продолжил."},
+    # Instant commands (instant.py): replies sent without the model
+    "instant.done": {
+        "uz": '✓ {what} — {app}', "en": '✓ {what} — {app}', "ru": '✓ {what} — {app}'},
+    "instant.failed": {
+        "uz": 'Bajarilmadi: {reason}', "en": 'Not done: {reason}', "ru": 'Не выполнено: {reason}'},
+    "instant.no_window": {
+        "uz": 'Buyruq beriladigan oyna yo‘q: Dictator’dan boshqa ochiq oyna topilmadi.', "en": "There is no window to act on: no open window other than Dictator's.", "ru": 'Нет окна для команды: кроме Dictator, открытых окон нет.'},
+    "instant.page_down": {
+        "uz": 'Pastga aylantirildi', "en": 'Scrolled down', "ru": 'Прокручено вниз'},
+    "instant.page_up": {
+        "uz": 'Yuqoriga aylantirildi', "en": 'Scrolled up', "ru": 'Прокручено вверх'},
+    "instant.top": {
+        "uz": 'Boshiga o‘tildi', "en": 'Went to the top', "ru": 'Перешли в начало'},
+    "instant.bottom": {
+        "uz": 'Oxiriga o‘tildi', "en": 'Went to the bottom', "ru": 'Перешли в конец'},
+    "instant.next_tab": {
+        "uz": 'Keyingi tab', "en": 'Next tab', "ru": 'Следующая вкладка'},
+    "instant.prev_tab": {
+        "uz": 'Oldingi tab', "en": 'Previous tab', "ru": 'Предыдущая вкладка'},
+    "instant.new_tab": {
+        "uz": 'Yangi tab ochildi', "en": 'New tab opened', "ru": 'Открыта новая вкладка'},
+    "instant.close_tab": {
+        "uz": 'Tab yopildi', "en": 'Tab closed', "ru": 'Вкладка закрыта'},
+    "instant.reopen_tab": {
+        "uz": 'Yopilgan tab qayta ochildi', "en": 'Closed tab reopened', "ru": 'Закрытая вкладка открыта снова'},
+    "instant.zoom_in": {
+        "uz": 'Yaqinlashtirildi', "en": 'Zoomed in', "ru": 'Масштаб увеличен'},
+    "instant.zoom_out": {
+        "uz": 'Uzoqlashtirildi', "en": 'Zoomed out', "ru": 'Масштаб уменьшен'},
+    "instant.zoom_reset": {
+        "uz": 'Masshtab tiklandi', "en": 'Zoom reset', "ru": 'Масштаб сброшен'},
+    "instant.back": {
+        "uz": 'Orqaga qaytildi', "en": 'Went back', "ru": 'Назад'},
+    "instant.forward": {
+        "uz": 'Oldinga o‘tildi', "en": 'Went forward', "ru": 'Вперёд'},
+    "instant.refresh": {
+        "uz": 'Yangilandi', "en": 'Refreshed', "ru": 'Обновлено'},
+    "instant.minimize": {
+        "uz": 'Oyna yig‘ildi', "en": 'Window minimized', "ru": 'Окно свёрнуто'},
+    "instant.maximize": {
+        "uz": 'Oyna kattalashtirildi', "en": 'Window maximized', "ru": 'Окно развёрнуто'},
+    "instant.press": {
+        "uz": '{chord} bosildi', "en": 'Pressed {chord}', "ru": 'Нажато {chord}'},
+    "instant.launch": {
+        "uz": '✓ {app} ishga tushirildi', "en": '✓ {app} started', "ru": '✓ {app} запущено'},
     # Script descriptions shown above the values in an approval
     "desc.show_notification": {
         "uz": "Windows bildirishnomasini ko‘rsatadi.", "en": "Shows a Windows notification.",

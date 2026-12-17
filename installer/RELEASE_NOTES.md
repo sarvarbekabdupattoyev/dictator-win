@@ -6,6 +6,27 @@
 
 ## O'zbekcha
 
+### 0.8.0 da nimalar yangi
+
+- **Esc'ni ikki marta bosing — agent to'xtaydi.** Agent kompyuterni boshqarayotganda Esc'ni bir soniya ichida ikki
+  marta bossangiz, uning kompyuterdagi ishi darhol to'xtaydi, ishlab turgan PowerShell skripti ham o'chiriladi.
+  Agentning o'zi bosgan tugmalar hisobga olinmaydi. Bu doim yoqiq.
+- **Sichqoncha yoki klaviaturaga tegsangiz, agent pauza qiladi.** U yozishni ham yarmida to'xtatadi, nima qilganini
+  va nima qolganini aytadi va sizni kutadi; keyingi xabaringiz bilan yana ishlaydi. Dictator oynalaridagi (chat,
+  tasdiqlash) bosishlaringiz hisobga olinmaydi; agent faqat fonda PowerShell skriptini ishlatayotgan bo'lsa, siz
+  ishlashda davom etaverasiz. **Sozlamalar → Windows → Agent ishlayotganda** da o'chirish mumkin.
+- **Skrinshotlarda parollar ko'rinmaydi.** Rasm modelga borishidan oldin oynadagi parol maydonlari (UI Automation
+  `IsPassword`) qora rang bilan yopiladi. Maydonlarni aniqlab bo'lmasa yoki ularni rasmda aniq joylab bo'lmasa
+  (Windows masshtablagan eski ilova), rasm umuman olinmaydi.
+- **Modelsiz tezkor buyruqlar.** «pastga aylantir», «keyingi tab», «sahifani yangila», «oynani yig'», «notepadni och», «press ctrl+s»
+  kabi xabar millisekundlarda bajariladi, modelga so'rov ketmaydi. O'zbek, ingliz va rus tillarida; faqat butun
+  xabar shunday buyruq bo'lsa va faqat o'zingiz yozsangiz (Dictator oynasi yoki o'z Telegram botingiz, ovozli
+  xabar ham). Agent savoliga javob («oldinga», «yangila», «pastga») buyruq hisoblanmaydi — u modelga boradi. Buyruq Dictator
+  orqasidagi oynaga boradi. **Ruxsat / So'rash / Hech qachon** qoidalari va tasdiqlash avvalgidek ishlaydi; Lockdown
+  yoqilganda buyruqlar ishlamaydi. Shu bo'limda o'chiriladi.
+
+0.7.0 alohida chiqmadi: uning yangiliklari ham shu relizda.
+
 ### 0.7.0 da nimalar yangi
 
 - **Windows ilovalarida ishlash tezlashdi.** Agent vaqtining deyarli hammasi harakatlarga emas, modelga
@@ -64,6 +85,27 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 
 ## English
 
+### What's new in 0.8.0
+
+- **Press Esc twice and the agent stops.** While the agent uses the PC, press Esc twice within a second and its
+  work on the PC stops at once, a running PowerShell script included. Keys the agent presses itself don't count.
+  Always on.
+- **Touch the mouse or keyboard and the agent pauses.** It stops even halfway through typing, tells you what it did
+  and what is left, and waits; your next message lets it go on. Your clicks in Dictator's own windows (the chat, an
+  approval) don't count, and while the agent only runs a PowerShell script in the background you can keep working.
+  Turn it off in **Settings → Windows → While the agent works**.
+- **No passwords in screenshots.** Before a picture goes to the model, the window's password fields (UI Automation
+  `IsPassword`) are painted black. When they can't be found, or can't be placed exactly on the picture (an old app
+  Windows scales), no picture is taken at all.
+- **Instant commands, no model.** A message like "scroll down", "next tab", "refresh", "minimize", "open Notepad"
+  or "press ctrl+s" runs in milliseconds with no model request. In English, Uzbek and Russian; only when the whole
+  message is such a command and only from you (the Dictator window or your own Telegram bot, voice notes too). An
+  answer to the agent's question ("go ahead", "refresh it") is never one: it goes to the model. It goes to the
+  window behind Dictator. Your **Allow / Ask / Never** rules and approvals apply as before; with
+  Lockdown on they don't run. Turn them off in the same section.
+
+0.7.0 was not released on its own: its changes are in this release too.
+
 ### What's new in 0.7.0
 
 - **Faster work in Windows apps.** The agent spent nearly all its time on round trips to the model, not on the
@@ -121,6 +163,26 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 — all options are listed at the top of `installer/dictator.iss`.
 
 ## Русский
+
+### Что нового в 0.8.0
+
+- **Дважды нажмите Esc, и агент остановится.** Пока агент управляет компьютером, дважды нажмите Esc в пределах
+  секунды, и его работа на компьютере сразу прекратится, вместе с запущенным скриптом PowerShell. Клавиши, которые
+  нажимает сам агент, не считаются. Включено всегда.
+- **Тронули мышь или клавиатуру — агент на паузе.** Он останавливается даже посреди набора текста, говорит, что
+  сделал и что осталось, и ждёт; ваше следующее сообщение разрешает продолжить. Нажатия в окнах Dictator (чат,
+  подтверждение) не считаются, а пока агент только выполняет скрипт PowerShell в фоне, можно спокойно работать. Выключается в **Настройки → Windows → Пока агент работает**.
+- **Пароли не попадают в снимки экрана.** Прежде чем снимок уйдёт к модели, поля паролей окна (UI Automation
+  `IsPassword`) закрашиваются чёрным. Если их не удаётся найти или точно разместить на снимке (старое приложение,
+  которое масштабирует Windows), снимок не делается вовсе.
+- **Быстрые команды без модели.** Сообщение вроде «прокрути вниз», «следующая вкладка», «обнови страницу», «сверни окно», «открой
+  блокнот» или «нажми ctrl+s» выполняется за миллисекунды, без запроса к модели. На русском, узбекском и
+  английском; только когда всё сообщение — такая команда, и только от вас (окно Dictator или ваш Telegram-бот,
+  голосовые тоже). Ответ на вопрос агента («вперёд», «обнови», «вниз») командой не считается и уходит модели. Команда идёт
+  в окно за Dictator. Правила **Разрешить / Спрашивать / Никогда** и подтверждения
+  действуют как раньше; при включённом Lockdown команды не работают. Выключаются в том же разделе.
+
+Версия 0.7.0 отдельно не выходила: её изменения тоже в этом выпуске.
 
 ### Что нового в 0.7.0
 

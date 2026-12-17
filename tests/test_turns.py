@@ -156,6 +156,50 @@ async def test_fast_path_answers_without_agent(setup):
     assert lines[-1]["reply"] == "3 ta o'qilmagan" and not fake.requests
 
 
+async def test_instant_commands_run_only_for_the_users_own_words(setup):
+    h, turns, fake = setup
+    seen = []
+
+    async def instant(chat, text):
+        seen.append((chat, text))
+        return {"reply": "✓ Scrolled down — Browser"} if text == "scroll down" else None
+
+    h.components["instant_commands"] = instant
+    lines = await collect(turns.message("c", "scroll down", instant=True))
+    assert lines[-1] == {"reply": "✓ Scrolled down — Browser", "direct": True} and not fake.requests
+    assert [m["text"] for m in turns.history.messages("c")][-2:] == ["scroll down", "✓ Scrolled down — Browser"]
+    await collect(turns.message("c", "scroll down"))                    # automations, other chats: the model
+    await collect(turns.message("c", "scroll down", instant=True, agent="helper"))
+    assert len(fake.requests) == 2 and seen == [("c", "scroll down")]
+    await collect(turns.message("c", "what's new?", instant=True))     # no command: the model
+    assert len(fake.requests) == 3
+
+
+async def test_an_answer_to_the_agents_question_is_never_an_instant_command(setup):
+    h, turns, fake = setup
+    seen = []
+
+    async def instant(chat, text):
+        seen.append(text)
+        return {"reply": "✓ done"}
+
+    h.components["instant_commands"] = instant
+    turns.history.append("q", "assistant", "Shall I send the email to the team?")
+    await collect(turns.message("q", "scroll down", instant=True))     # it answers the question: the model
+    assert seen == [] and len(fake.requests) == 1
+    turns.history.append("q", "assistant", "Top or bottom? Tell me and I'll put it there.")
+    await collect(turns.message("q", "scroll down", instant=True))     # a question near the end counts too
+    assert seen == []
+    turns.history.append("q", "assistant", "Sent.")
+    await collect(turns.message("q", "scroll down", instant=True))
+    assert seen == ["scroll down"]
+    old = turns.history.append("q", "assistant", "Anything else?")
+    old["at"] -= 3600
+    turns.history._store("q").update(lambda items: [*items[:-1], old])    # an hour-old question is not waiting
+    await collect(turns.message("q", "scroll down", instant=True))
+    assert seen == ["scroll down", "scroll down"]
+
+
 async def test_cancel_stops_run(setup):
     h, turns, fake = setup
     fake.reply = "a" * 3 + "b" * 3
@@ -166,6 +210,18 @@ async def test_cancel_stops_run(setup):
         if "delta" in line:
             assert await turns.cancel("c")
     assert lines[-1]["stopped"] is True
+
+
+async def test_cancel_session_stops_any_sessions_run(setup):
+    h, turns, fake = setup
+    fake.reply = "a" * 3 + "b" * 3
+    lines = []
+    async for line in turns.message("c", "uzun ish"):
+        lines.append(line)
+        if "delta" in line:
+            assert await turns.cancel_session("telegram-chat-c")
+    assert lines[-1]["stopped"] is True
+    assert not await turns.cancel_session("telegram-chat-c")            # nothing runs any more
 
 
 async def test_files_become_uploads(setup):

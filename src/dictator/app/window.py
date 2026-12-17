@@ -596,7 +596,7 @@ class ChatPage(QWidget):
 
     async def _consume(self, text: str, files: list[dict], over: asyncio.Event) -> None:
         try:
-            async for line in self.h.turns.message(self.chat, text, files=files or None):
+            async for line in self.h.turns.message(self.chat, text, files=files or None, instant=True):
                 self.bridge.ui(lambda line=line: alive(self) and self._line(line))
         finally:
             over.set()

@@ -131,6 +131,20 @@ class WindowsPage(QWidget):
             lay.addWidget(chrome_box)
             self._chrome_state()
 
+        acting_box = QGroupBox(tr("win.acting.title"))
+        al = QVBoxLayout(acting_box)
+        al.addWidget(hint(tr("win.acting.hint")))
+        self.pause_on_input = QCheckBox(tr("win.acting.pause"))
+        self.pause_on_input.toggled.connect(lambda on: self.toggle_switch("pause_on_input", on))
+        al.addWidget(self.pause_on_input)
+        self.instant_commands = QCheckBox(tr("win.acting.instant"))
+        self.instant_commands.toggled.connect(lambda on: self.toggle_switch("instant_commands", on))
+        al.addWidget(self.instant_commands)
+        al.addWidget(hint(tr("win.acting.instant_hint")))
+        self.acting_note = note_label()
+        al.addWidget(self.acting_note)
+        lay.addWidget(acting_box)
+
         locked_box = QGroupBox(tr("win.locked.title"))
         kl = QVBoxLayout(locked_box)
         kl.addWidget(hint(tr("win.locked.hint")))
@@ -299,6 +313,8 @@ class WindowsPage(QWidget):
                 return
             self.enabled.setChecked(perms.enabled)
             self.data_drives.setChecked(perms.data_drives)
+            self.pause_on_input.setChecked(perms.pause_on_input)
+            self.instant_commands.setChecked(perms.instant_commands)
             for row, name in enumerate(perms.scripts):
                 combo = self.combos.get(name)
                 if combo is None:
@@ -344,6 +360,18 @@ class WindowsPage(QWidget):
                                + ", ".join(f"{n}={r}" for n, r in wanted.items()))
         show_note(self.perm_note, tr("ui.saved"), True)
         self.load()
+
+    def toggle_switch(self, name: str, on: bool) -> None:
+        """"While the agent works": pauseOnInput / instantCommands, saved at once."""
+        if self._loading:
+            return
+        try:
+            self.winctl.permissions.change(lambda perms: setattr(perms, name, on))
+        except Exception as e:  # noqa: BLE001
+            show_note(self.acting_note, error_text(e), False)
+            return
+        self.h.log("settings", f"windows {name} {'on' if on else 'off'}")
+        show_note(self.acting_note, tr("ui.saved"), True)
 
     def reset(self) -> None:
         if not confirm(self, tr("win.perm.reset_confirm"), tr("win.perm.reset")):

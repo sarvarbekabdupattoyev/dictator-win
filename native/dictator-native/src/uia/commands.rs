@@ -21,7 +21,7 @@ mod act;
 
 use super::capture;
 use super::format::{Info, hex, line, parse_int_auto, role_name, short};
-use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_pid};
+use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_class, window_pid};
 
 pub use act::COMMANDS as ACT_COMMANDS;
 pub const VERSION: &str = "1.0";
@@ -36,6 +36,15 @@ const TREE_LIMIT: usize = 64_000;
 const WAIT_POLLS_MS: [u64; 4] = [50, 100, 100, 250];
 const CHANGED: &str = "that window closed or changed while the action waited (for approval); look again and retry";
 const ELEMENT_GONE: i32 = -2_147_220_991; // UIA_E_ELEMENTNOTAVAILABLE
+/// `uia.SCREENSHOT_BLIND`: no picture when the password fields can't be told.
+const SCREENSHOT_BLIND: &str = "no screenshot: UI Automation could not say where this window's password fields are, \
+                                and a picture is only taken when they can be blacked out. Read the window with \
+                                snapshot instead.";
+/// `uia.SCREENSHOT_SCALED`: Windows stretches a DPI-unaware window's picture, so its fields' rectangles don't fit.
+const SCREENSHOT_SCALED: &str = "no screenshot: Windows scales this window (the app isn't DPI aware), so its password \
+                                 fields can't be blacked out exactly. Read the window with snapshot instead.";
+/// Windows whose accessibility tree is built on the first question (`uia._LAZY_TREES`): asked once more.
+const LAZY_TREES: [&str; 2] = ["Chrome_WidgetWin_1", "MozillaWindowClass"];
 
 /// A command failure the way `DesktopError` carries it: a message and whether retrying is safe.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +197,9 @@ pub struct State {
     lookups: VecDeque<(String, Vec<IUIAutomationElement>)>,
     counter: u64,
     hasher: RandomState,
+    /// `input::halts()` when the request being run arrived (reader thread): a halt after that stops its keys, even
+    /// one that came while the window was being brought to the front.
+    pub halts_at_request: u64,
 }
 
 fn bool_of(v: &VARIANT) -> Option<bool> {
@@ -429,6 +441,7 @@ impl State {
             lookups: VecDeque::new(),
             counter: 0,
             hasher: RandomState::new(),
+            halts_at_request: crate::input::halts(),
         })
     }
 
@@ -1061,18 +1074,80 @@ impl State {
             let win = self.target_windows(parsed, pin)?.remove(0);
             (win.hwnd, win.title)
         };
-        let (width, height, png) = capture::capture_window(hwnd_of(hwnd)).map_err(|e| Fail::failed(&e))?;
+        let window = hwnd_of(hwnd);
+        // a lazy tree is asked twice on the first look only
+        let mut first = true;
+        let (width, height, png, masked) = capture::capture_masked(window, || {
+            let rects = self.password_rects(window, first);
+            first = false;
+            rects
+        })
+        .map_err(|e| {
+            if e == SCREENSHOT_BLIND || e == SCREENSHOT_SCALED {
+                Fail::new(&e)
+            } else {
+                Fail::safe(format!("no screenshot: {e}"))
+            }
+        })?;
         let folder = std::path::Path::new(dir);
         std::fs::create_dir_all(folder).map_err(|e| Fail::failed(&e.to_string()))?;
         self.counter += 1;
         let token = self.hasher.hash_one(self.counter) as u16;
         let path = folder.join(format!("window-{}-{token:04x}.png", local_stamp()));
         std::fs::write(&path, &png).map_err(|e| Fail::failed(&e.to_string()))?;
-        Ok(json!({
+        let mut out = json!({
             "path": path.to_string_lossy(), "width": width, "height": height, "bytes": png.len(),
             "title": short(&title, 120),
             "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file.",
-        }))
+        });
+        if masked > 0 {
+            out["masked"] = json!(masked);
+            out["note"] = json!(format!(
+                "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file. {masked} password field(s) \
+                 are blacked out."
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Screen rectangles of every password field in a window (UIA IsPassword); `SCREENSHOT_BLIND` when UI
+    /// Automation can't tell and `SCREENSHOT_SCALED` when the fields can't be placed on the picture: then no picture
+    /// may be taken (`uia.password_rects`).
+    fn password_rects(
+        &self,
+        hwnd: windows::Win32::Foundation::HWND,
+        retry: bool,
+    ) -> Result<Vec<capture::Rect>, String> {
+        let mut rects = self.find_password_rects(hwnd)?;
+        if rects.is_empty() && retry && LAZY_TREES.contains(&window_class(hwnd).as_str()) {
+            std::thread::sleep(Duration::from_millis(200));
+            rects = self.find_password_rects(hwnd)?;
+        }
+        if !rects.is_empty() && capture::scaled_by_windows(hwnd) {
+            return Err(SCREENSHOT_SCALED.into());
+        }
+        Ok(rects)
+    }
+
+    fn find_password_rects(&self, hwnd: windows::Win32::Foundation::HWND) -> Result<Vec<capture::Rect>, String> {
+        // SAFETY: plain UIA queries; any COM error means "can't tell".
+        let found = unsafe {
+            (|| -> windows::core::Result<Vec<capture::Rect>> {
+                let root = self.auto.ElementFromHandle(hwnd)?;
+                let cond = self
+                    .auto
+                    .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))?;
+                let found = root.FindAll(TreeScope_Descendants, &cond)?;
+                let mut rects = Vec::new();
+                for i in 0..found.Length()? {
+                    // every field must be read: one skipped would be one left visible
+                    let r = found.GetElement(i)?.CurrentBoundingRectangle()?;
+                    rects.push((r.left, r.top, r.right, r.bottom));
+                }
+                Ok(rects)
+            })()
+        };
+        found.map_err(|_| SCREENSHOT_BLIND.to_string())
     }
 
     // ------------------------------------------------------------------ small methods for Python

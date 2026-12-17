@@ -21,6 +21,8 @@ from .history import ChatHistory
 from .uploads import FileUploadStore, UploadLimit
 
 NO_REPLY = "NO_REPLY"
+ASKED_FOR = 30 * 60      # seconds an agent question is still waiting for its answer (no instant commands)
+ASKED_TAIL = 300         # a question mark in the reply's last characters is a question to the user
 _turn_ids = itertools.count(1)
 
 PLAN_WRAPPER = (
@@ -129,10 +131,19 @@ class Turns:
                 self.h.log("voice", f"{t.name} failed: {e}")
         return "", ""
 
+    def _asked(self, chat: str) -> bool:
+        """The agent's last reply in this chat, from the last ASKED_FOR seconds, asks something near its end."""
+        for entry in reversed(self.history.messages(chat)[-4:]):
+            if entry.get("role") == "assistant":
+                recent = time.time() - float(entry.get("at") or 0) < ASKED_FOR
+                tail = str(entry.get("text") or "")[-ASKED_TAIL:]
+                return recent and ("?" in tail or "？" in tail)
+        return False
+
     # ------------------------------------------------------------------ TurnService
     async def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                       audio: bytes | None = None, own: str | None = None, agent: str | None = None,
-                      plan: bool = False, temporary: bool = False) -> AsyncIterator[TurnLine]:
+                      plan: bool = False, temporary: bool = False, instant: bool = False) -> AsyncIterator[TurnLine]:
         turn = f"t{int(time.time())}-{next(_turn_ids)}"
         yield {"turn": turn}
         text = text or ""
@@ -171,8 +182,24 @@ class Turns:
         if stripped.startswith("/plan "):
             plan, text = True, stripped[6:]
 
+        answering = instant and self._asked(chat)
         if not temporary:
             self.history.append(chat, "user", own or text)
+
+        # Instant commands: "scroll down", "next tab", "open Notepad" done without the model (winctl/instant.py).
+        # An answer to a question the agent just asked is the model's, whatever it looks like.
+        quick = self.h.components.get("instant_commands")
+        if quick and instant and not answering and not files and not plan and not agent:
+            try:
+                direct = await quick(chat, text)
+            except Exception as e:
+                self.h.log("instant", f"failed: {type(e).__name__}: {e}")
+                direct = None
+            if direct and direct.get("reply"):
+                if not temporary:
+                    self.history.append(chat, "assistant", direct["reply"])
+                yield {"reply": direct["reply"], "direct": True}
+                return
 
         # Fast path: simple Telegram reads answered without the model.
         fast = self.h.components.get("fast_path")
@@ -319,10 +346,12 @@ class Turns:
         return None
 
     async def cancel(self, chat: str, agent: str | None = None) -> bool:
-        key = chat_session_key(chat, agent)
-        run = self._runs.get(key)
+        return await self.cancel_session(chat_session_key(chat, agent))
+
+    async def cancel_session(self, session_key: str) -> bool:
+        run = self._runs.get(session_key)
         if run:
-            self._stopping.add(key)
+            self._stopping.add(session_key)
             await self.link.stop_run(run)
             return True
         return False
