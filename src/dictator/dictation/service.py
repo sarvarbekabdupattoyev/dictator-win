@@ -350,7 +350,8 @@ class DictationService:
         from .win.hook import single_instance
         self._player = self._player or TonePlayer(self.log)
         self._player.volume = self._settings.sound_volume
-        self._focus = FocusProbe(log=self.log)
+        self._focus = FocusProbe(
+            log=self.log, native=lambda: self.harness.components.get("native") if self.harness is not None else None)
         self._commands = queue.SimpleQueue()
         self._stop_controller.clear()
         helper = self.harness.components.get("native") if self.harness is not None else None

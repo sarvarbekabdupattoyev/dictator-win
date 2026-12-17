@@ -107,8 +107,10 @@ class _ComWorker:
 
 
 class FocusProbe:
-    def __init__(self, timeout: float = FOCUS_TIMEOUT, log: Callable[[str], None] | None = None):
+    def __init__(self, timeout: float = FOCUS_TIMEOUT, log: Callable[[str], None] | None = None,
+                 native: Callable[[], Any | None] | None = None):
         self.timeout = timeout
+        self._native = native           # the helper's `uia` namespace answers preceding_text when it can
         self.log = log or (lambda _m: None)
         self._worker: _ComWorker | None = None
         self._lock = threading.Lock()
@@ -150,6 +152,15 @@ class FocusProbe:
 
     def preceding_text(self, count: int = 3) -> str | None:
         """Up to `count` characters before the caret via TextPattern (never in password fields)."""
+        helper = self._native() if self._native is not None else None
+        if helper is not None and helper.use("uia"):
+            try:
+                answer = helper.call("uia.preceding_text", {"count": count}, timeout=self.timeout)
+                error = answer.get("error")
+                return None if error else answer.get("text")
+            except Exception:  # noqa: BLE001, S110 - NativeError or anything odd: the Python probe below answers
+                pass
+
         def probe(uia: Any, mod: Any) -> str | None:
             el = uia.GetFocusedElement()
             if not el or el.CurrentIsPassword:

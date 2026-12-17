@@ -81,8 +81,10 @@ def install(harness: Harness) -> WinCtl:
     broker = ScriptBroker(permissions=store.load, backend=WindowsScriptBackend(confirm), confirm=confirm, log=log)
     powershell = PowerShellTool(permissions=store.load, confirm=confirm, log=log)
     if sys.platform == "win32":
-        from .uia import UIADriver, set_native_source
-        driver: Any = UIADriver()
+        from .uia import set_native_source
+        from .uia_native import NativeUIADriver
+        # the helper answers the observe commands when its `uia` switch allows; Python's UIADriver is the fallback
+        driver: Any = NativeUIADriver(lambda: harness.components.get("native"))
         set_native_source(lambda: harness.components.get("native"))
     else:
         driver = _UnavailableDriver()

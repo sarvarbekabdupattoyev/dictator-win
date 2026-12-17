@@ -205,6 +205,22 @@ change); never on `busy`. While dictation runs with `native` chosen, faster-whis
 needed. Python sends the samples as a float WAV (DICTATOR_HOME\tmp, deleted after the call; leftovers older than 10
 minutes are swept on first use).
 
+UI Automation, read side (T07): one `uia` thread (COM MTA, per-monitor DPI aware so rectangles are physical pixels like
+the Qt app's) owns the UI Automation client (connection timeout 2 s, transaction 5 s) and the table of snapshot refs (the
+last 6, as in Python). `uia.windows` (optionally `hwnds` to describe exactly those), `uia.running`, `uia.preceding_text`
+(`FocusProbe.preceding_text`), `uia.ref_info` (a ref's pid, top-level hwnd and password flag, for `target()`) and `uia.run`
+(`command`, `positional`, `flags`, `target` = the pinned `hwnds` + `owners`, `screenshot_dir`, `timeout_ms`) are deferred:
+they queue a job (64 at most, else `busy`) and answer from the thread, so a frozen app never stalls the reader. `uia.run`
+takes the `OBSERVE_COMMANDS` only (`bad_request` for an act command until T08); a command's own failure (Python's
+`DesktopError`) is an *ok* response `{"error": {"message", "retry"}}`, a success `{"data": ...}`. Output is the Python
+driver's, line for line (`_short`, `_line`, role names, key order); a snapshot's tree text is cut at 64 000 characters
+(Python cuts the answer at 60 000). Tree walks use a cache request (`ControlView`, subtree, Full mode). Python:
+`winctl.uia_native.NativeUIADriver(UIADriver)` is the desktop driver; observe commands go to the helper when `use("uia")`,
+any helper error falls back to Python for that command (a helper `timeout` is a `DesktopError`: asking again could
+repeat a wait). Refs belong to whoever made the snapshot, and a helper snapshot's elements cannot be used by Python's
+ACT commands, so `snapshot` and `find` stay Python (`native_refs=False`) until T08 moves the act side; `get`, `is`
+and `screenshot` go native only for refs the helper made. T08 turns `native_refs` on.
+
 ## Rollout and fallback
 
 Switches in `state/native.json` (owned by `dictator.native`; not a `config.json` block, which belongs to `core`, so

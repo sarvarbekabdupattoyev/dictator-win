@@ -16,6 +16,7 @@ pub mod outbox;
 pub mod protocol;
 pub mod server;
 pub mod sys;
+pub mod uia;
 #[cfg(feature = "whisper")]
 pub mod whisper;
 pub mod window;
@@ -36,6 +37,7 @@ pub fn registry() -> Registry {
     window::register(&mut registry);
     hook::register(&mut registry);
     audio::register(&mut registry);
+    uia::register(&mut registry);
     #[cfg(feature = "whisper")]
     whisper::register(&mut registry);
     registry
