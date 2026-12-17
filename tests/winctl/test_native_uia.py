@@ -212,6 +212,11 @@ def test_only_six_native_snapshots_are_remembered(make):
     for _ in range(8):
         run_native(driver, "snapshot", "--app", "x")
     assert len(driver._native_sids) == 6 and "s00000000" not in driver._native_sids
+    helper.answers["uia.run"] = lambda p: {"data": {"snapshot": f"s{next(counter):08x}", "matches": []}}
+    for _ in range(40):                 # lookups (find) have a table of their own in the helper: mirrored apart
+        run_native(driver, "find", "--app", "x", "--name", "n")
+    assert sum(1 for lookup in driver._native_sids.values() if not lookup) == 6
+    assert sum(1 for lookup in driver._native_sids.values() if lookup) == 16
 
 
 def test_the_pinned_target_travels_with_the_command(make):
@@ -224,10 +229,12 @@ def test_the_pinned_target_travels_with_the_command(make):
     assert "target" not in helper.calls[1][1]          # wait looks for windows coming and going
 
 
-def test_windows_and_running_use_the_helper(make):
+def test_windows_use_the_helper_and_running_stays_python(make):
     helper = FakeHelper({"uia.windows": {"windows": [{"hwnd": 5}]}, "uia.running": {"running": True}})
     driver, _ = make(helper)
-    assert driver.windows() == [{"hwnd": 5}] and driver.running("a.exe") is True
+    assert driver.windows() == [{"hwnd": 5}]
+    assert driver.running("no-such-program-1f3a.exe") is False      # Python's own check: the helper isn't asked
+    assert [method for method, _ in helper.calls] == ["uia.windows"]
     assert helper.calls[0] == ("uia.windows", {})
 
 

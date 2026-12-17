@@ -69,7 +69,7 @@ def test_parse_args():
 
 
 def test_guide_topics():
-    assert "Core loop" in guide("")
+    assert "Fast path" in guide("") and "steps" in guide("")
     assert "Windows specifics" in guide("platform")
     with pytest.raises(DesktopError):
         guide("../../etc")

@@ -1,6 +1,6 @@
 # dictator-native — the Rust helper process
 
-Status: implemented on feature/native-helper (T01–T10), not released; `native.enabled` is still off by default (see "Rollout and fallback"). Owner area: `dictator.native` (Python side) + `native/` (Rust crate).
+Status: released in 0.7.0; `native.enabled` is off by default (see "Rollout and fallback"). Owner area: `dictator.native` (Python side) + `native/` (Rust crate).
 
 ## Why
 
@@ -48,7 +48,10 @@ dictator-app (Python)                                   dictator-native.exe (Rus
 - Restart: backoff 0.5, 1, 2, 4 … 30 s (doubling with each crash in the window). An exit, a hang, no `hello` in
   5 s or a malformed `hello` is a crash; 5 crashes within 2 minutes → state `failed`: every capability falls back
   to its Python implementation, Settings shows it, the user can retry; the next app start retries too. A missing
-  executable or another protocol major is `failed` at once (restarting the same exe cannot help).
+  executable, another protocol major or an exe Windows cannot load (exit 0xC0000135 "DLL not found" and its kin,
+  `helper.LOAD_FAILURES`) is `failed` at once (restarting the same exe cannot help). The helper starts with an
+  error mode that shows no Windows dialogs (missing DLL, crash): without it a missing DLL kept a modal "System
+  error" box open over the app and the process alive until someone clicked it.
 - After an automatic restart the supervisor replays state (hook policy, audio device, loaded model) through the
   `on_restart` callbacks capabilities registered: they run after the new helper's `hello` and before it is
   reported `ready`, so `use()` says no until the replay is done. All callbacks together get 10 s; a replay that
@@ -275,6 +278,50 @@ else to Python. An ACT command falls back to Python only when the helper says it
 sent). `type`, `press` and `right-click` need `use("input")` as well as `use("uia")`. `press` still validates the chord
 in Python (the key policy and its messages stay there) before the helper is asked.
 
+## Fewer round trips (the agent's Windows tools)
+
+Measured on a real session (the journal, 2026-12-17, model `gpt-6.2-sol`): "which windows are open" took 4 model
+requests and ~12 s, of which the tool ran 7 ms; "minimize, maximize, restore and move Notepad" took 25 requests and
+~70 s, of which the tools ran ~0.8 s. A request costs 2-4 s whatever it carries, so the helper's speed is not what
+the user waits for: the number of requests is. Four changes cut them, all in the Python policy layer
+(`winctl/desktop.py`), so every step keeps the checks of a single call:
+
+- **Called without a search.** Hermes defers every MCP tool behind `tool_search` / `tool_describe` / `tool_call` and
+  has no switch to keep one loaded. The SOUL and handbook (`guest/soul.py`, `WINDOWS_APPS`) now spell out the two
+  tool names and their argument shape, so the model goes straight to `tool_call`: three requests fewer per message
+  (search, describe, guide). The guide is a reference now, not a first step.
+- **Steps.** `operate_windows_apps {steps: [{command, args, stdin}, ...]}`: up to 12 commands (ACT and OBSERVE) in
+  one call, run in order. Every step is a whole `_call_on` (its own tool's rule, refusals, approval, pinned
+  windows); all steps are validated before the first runs; the batch stops at the first failure and answers with
+  the steps that ran, `failed` (`step`, `command`, `message`, `retry`) and `not_run` (the outcome comes first in
+  the answer, so the output cap can only cut a long snapshot). A first step that fails is a plain error. No step
+  starts after 120 s of work (the time the user takes to answer an approval is not counted), nor after 480 s
+  in all, so the batch always ends with its own answer before the service's 800 s timeout cancels the call. File grants come only
+  from the steps that completed, never from a failed step's message.
+- **Elements by name.** A command that takes a ref also takes `--app/--window` with `--name [--role] [--id]`: the
+  control layer runs `find` (under the inspect rule) and goes on only with exactly one match (the exact name wins
+  over longer ones, the one on screen over scrolled-away twins); none or several is a `retry: safe` error that
+  lists the candidates, and 20 or more matches is always "too many", since the search stopped there. It saves the
+  snapshot round trip when the model knows what the button says. `find` keeps its matches in a table of their own
+  (16 lookups, beside the 6 snapshots, in both drivers), so a batch of named elements or a long `wait` never makes
+  the refs of the model's snapshot go stale.
+- **`after`.** An action's answer says what it changed, so the model does not look again: `windows` (the pinned
+  windows: `state` normal|minimized|maximized, `rect`, `foreground`), `opened` / `closed` (top-level windows of
+  the same program that came or went: a dialog, a menu), `element` (role, name, enabled, focused, checked,
+  expanded, selected, and the value), `windows_changed` (about windows only; what happened inside one is in
+  `element`), `settled_ms`. When the text came through stdin, the value, the element's name and all window titles
+  stay out. When the user's rule for `inspect_windows_apps` is Never there is no `after` at all. It is read after
+  a settle wait (`winctl/settle.py`): at least 150 ms for commands that can open a window (30 ms for the rest),
+  then until two looks 40 ms apart agree, 800 ms at most. A failure of this extra look never fails the action.
+  Not for `launch` (it reports its new windows itself), the clipboard and notification commands.
+
+Smaller things: `snapshot --visible` leaves out elements that are scrolled off screen and counts them in
+`offscreen_left_out` (Python and helper, same output); `wait --app ...` looks again after 50, 100, 100 and then
+every 250 ms instead of always 250; `launch` looks for its window every 100 ms instead of 300.
+
+Not measured yet: the same two tasks after the change (it needs the model in the loop). Expected from the request
+counts: 4 → 2 and 25 → 3-4.
+
 ## Rollout and fallback
 
 Switches in `state/native.json` (owned by `dictator.native`; not a `config.json` block, which belongs to `core`, so
@@ -339,7 +386,7 @@ ends however it ends. Each pipe thread closes its own pipe. Stop is `sys.shutdow
   `native/rust-toolchain.toml`. Release builds with MSVC on CI (`windows-latest`), `panic = "abort"` off (a panic
   in a worker thread becomes an `internal` error and an exit the supervisor sees).
 - Dependencies pinned with `Cargo.lock`: `windows` (Win32 + UIAutomation), `serde`/`serde_json`, `whisper-rs`,
-  `wasapi` or `cpal`, `crossbeam-channel`, `thiserror`. `cargo audit` in CI.
+  `wasapi`, `rubato`, `png`, `log`. `cargo audit` in CI.
 - Release: `release.yml` builds `dictator-native.exe` (CPU, `--locked`, then `tests/runtime_deps.rs`) and `installer/build.ps1` hands it to Inno Setup (`/DNativeExe=`; `DICTATOR_REQUIRE_NATIVE=1` makes a missing exe an error; a local build without Rust warns and ships without it), which installs it in `{app}\bin`; uninstall removes `{app}\bin`; an update replaces it. The workflow's smoke test checks that the installed exe prints its `hello`. The GGML Whisper
   model is downloaded by the installer's `fetch` step with a pinned SHA-256, into the same models folder as today.
   (`python -m dictator.cli.installer fetch --ggml auto`.) Setup does not pass `--ggml`: `automatic` picks the native engine only with a stored benchmark that shows it faster, and nothing measures in-app yet, so the ~0.5 GB model would sit unused. Run the command by hand to try the native engine.
@@ -348,8 +395,9 @@ ends however it ends. Each pipe thread closes its own pipe. Stop is `sys.shutdow
   `LIBCLANG_PATH` (a MinGW LLVM's `bin`, which must also be on PATH for its DLLs), `CMAKE_GENERATOR=Ninja`,
   `CMAKE_CXX_FLAGS='-ffunction-sections -fdata-sections -m64'` (replaces the MSVC-only `/utf-8` whisper-rs-sys adds)
   and `CMAKE_PROJECT_INCLUDE=<repo>/native/mingw/whisper-mingw.cmake` (gives ggml's static libraries back the `lib`
-  prefix rustc looks for on the GNU target). The GNU exe then needs WinLibs' `libstdc++-6.dll`,
-  `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` on PATH; releases are MSVC with a static CRT.
+  prefix rustc looks for on the GNU target). `dictator-native/build.rs` links libstdc++ and winpthread statically
+  on GNU (~+3 MB), so a local GNU exe imports Windows DLLs only and runs on a clean PC too (`tests/runtime_deps.rs`
+  fails on any import that is not part of Windows); releases are MSVC with a static CRT.
 - GPU build (T09): `cargo build --release --features gpu-vulkan` with `VULKAN_SDK` set (headers, `vulkan-1` import
   library, `glslc`). CI's `native-gpu` job uses the LunarG SDK 1.4.335.0 (`jakoch/install-vulkan-sdk-action`, pinned
   by commit): newer SPIR-V tools (1.4.363) refuse whisper.cpp 1.8.3's `set_rows_*_rte` shaders ("RoundingModeRTE ...

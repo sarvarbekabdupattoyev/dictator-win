@@ -81,7 +81,7 @@ Guest URLs stay exactly as upstream (`http://127.0.0.1:8080/llm/v1`, `/harness/.
 | `dictator.automation` | automations, timers, loops, goals, background tasks, custom agents, groups, missions, hooks | 06 §5 |
 | `dictator.api` | client API server, turns (LiveTurns, chat locks, NDJSON), chat commands | 03 §1–2, §4 |
 | `dictator.dictation` | gestures, session state machine, audio, engines, cleanup, paste, settings | 05 |
-| `dictator.native` | supervisor of the Rust helper `dictator-native.exe` (`native/` crate): spawn, health, restart, fallback, switches in `state/native.json`; adapters live in the areas that use it (`dictation/hook_native.py`, `winctl/native_uia.py`, …) | `docs/NATIVE_HELPER.md` |
+| `dictator.native` | supervisor of the Rust helper `dictator-native.exe` (`native/` crate): spawn, health, restart, fallback, switches in `state/native.json`; adapters live in the areas that use it (`dictation/hook_native.py`, `winctl/uia_native.py`, …) | `docs/NATIVE_HELPER.md` |
 | `dictator.winctl` | fixed Windows scripts, UI Automation control, file grants, keep-awake, login item | 07 §3, §5 |
 | `dictator.app` | PySide6 UI | 07 §1–2 |
 | `dictator.cli` | `agent-harness`, `dictator`, `dictator mcp` | 07 §4 |

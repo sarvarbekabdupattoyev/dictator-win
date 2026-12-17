@@ -26,8 +26,14 @@ use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_p
 pub use act::COMMANDS as ACT_COMMANDS;
 pub const VERSION: &str = "1.0";
 const MAX_SNAPSHOTS: usize = 6;
+// `find` keeps its matches in a table of their own, so lookups (elements named by --name, wait's probes) never push
+// out the snapshot whose refs the model is working with (winctl/uia.py MAX_LOOKUPS).
+const MAX_LOOKUPS: usize = 16;
 /// The tree text is cut here; Python cuts the whole answer at 60 000 characters anyway.
 const TREE_LIMIT: usize = 64_000;
+// wait --app ...: look again quickly at first (a dialog is usually there within 100 ms), then at the old pace
+// (winctl/uia.py WAIT_POLLS).
+const WAIT_POLLS_MS: [u64; 4] = [50, 100, 100, 250];
 const CHANGED: &str = "that window closed or changed while the action waited (for approval); look again and retry";
 const ELEMENT_GONE: i32 = -2_147_220_991; // UIA_E_ELEMENTNOTAVAILABLE
 
@@ -179,6 +185,7 @@ pub struct State {
     auto: IUIAutomation,
     pub lister: Lister,
     snapshots: VecDeque<(String, Vec<IUIAutomationElement>)>,
+    lookups: VecDeque<(String, Vec<IUIAutomationElement>)>,
     counter: u64,
     hasher: RandomState,
 }
@@ -419,6 +426,7 @@ impl State {
             auto,
             lister: Lister::default(),
             snapshots: VecDeque::new(),
+            lookups: VecDeque::new(),
             counter: 0,
             hasher: RandomState::new(),
         })
@@ -434,7 +442,26 @@ impl State {
         sid
     }
 
+    /// A table for `find`'s matches (`_new_snapshot(lookup=True)`).
+    fn new_lookup(&mut self) -> String {
+        self.counter += 1;
+        let sid = format!("s{:08x}", self.hasher.hash_one(self.counter) as u32);
+        self.lookups.push_back((sid.clone(), Vec::new()));
+        while self.lookups.len() > MAX_LOOKUPS {
+            self.lookups.pop_front();
+        }
+        sid
+    }
+
+    /// `_drop_snapshot`, for a probe whose ref nobody is given.
+    fn drop_lookup(&mut self, sid: &str) {
+        self.lookups.retain(|(s, _)| s != sid);
+    }
+
     fn table_mut(&mut self, sid: &str) -> &mut Vec<IUIAutomationElement> {
+        if let Some(index) = self.lookups.iter().position(|(s, _)| s == sid) {
+            return &mut self.lookups[index].1;
+        }
         let index = self.snapshots.iter().position(|(s, _)| s == sid).unwrap_or(0);
         &mut self.snapshots[index].1
     }
@@ -446,7 +473,7 @@ impl State {
                 "{reference} isn't a ref; refs look like @s1a2b3c4:e12"
             )));
         };
-        let Some((_, table)) = self.snapshots.iter().find(|(s, _)| s == sid) else {
+        let Some((_, table)) = self.snapshots.iter().chain(self.lookups.iter()).find(|(s, _)| s == sid) else {
             return Err(Fail::safe(format!(
                 "{reference} belongs to an old snapshot; take a new snapshot"
             )));
@@ -725,11 +752,14 @@ impl State {
     fn snapshot(&mut self, parsed: &Parsed, pin: Option<&Pin>, clock: &Clock) -> Res<Value> {
         let interactive = parsed.has("interactive");
         let compact = parsed.has("compact");
+        // leave out what is scrolled off screen: fewer lines for the model to read (winctl/uia.py `_cmd_snapshot`)
+        let visible = parsed.has("visible");
         let max_depth = parsed.int("max_depth", 12, 1, 40)? as usize;
         let limit = parsed.int("limit", 400, 1, 3000)? as usize;
         let sid = self.new_snapshot();
         let mut lines: Vec<String> = Vec::new();
         let mut count = 0usize;
+        let mut hidden = 0usize;
         let mut truncated = false;
         let cr = self.cache_request()?;
         let mut windows_out = Vec::new();
@@ -751,7 +781,11 @@ impl State {
             while let Some((el, depth)) = stack.pop() {
                 clock.check()?;
                 let info = info_of(&el);
-                let shown = !interactive || info.interactive;
+                let mut shown = !interactive || info.interactive;
+                if shown && visible && info.states.contains(&"offscreen") {
+                    shown = false;
+                    hidden += 1;
+                }
                 if shown {
                     if count >= limit {
                         truncated = true;
@@ -766,7 +800,11 @@ impl State {
                     ));
                 }
                 if depth + 1 < max_depth {
-                    let next = if shown || !interactive { depth + 1 } else { depth };
+                    let next = if shown || !(interactive || visible) {
+                        depth + 1
+                    } else {
+                        depth
+                    };
                     for kid in children_of(&el).into_iter().rev() {
                         stack.push((kid, next));
                     }
@@ -780,7 +818,12 @@ impl State {
         if tree.chars().count() > TREE_LIMIT {
             tree = tree.chars().take(TREE_LIMIT).collect();
         }
-        Ok(json!({"snapshot": sid, "windows": windows_out, "elements": count, "truncated": truncated, "tree": tree}))
+        let mut out =
+            json!({"snapshot": sid, "windows": windows_out, "elements": count, "truncated": truncated, "tree": tree});
+        if visible {
+            out["offscreen_left_out"] = json!(hidden);
+        }
+        Ok(out)
     }
 
     fn find(&mut self, parsed: &Parsed, pin: Option<&Pin>, clock: &Clock) -> Res<Value> {
@@ -797,10 +840,10 @@ impl State {
         } else {
             parsed.int("limit", 50, 1, 500)? as usize
         };
-        let sid = self.new_snapshot();
         let cr = self.cache_request()?;
+        let roots = self.roots(parsed, pin)?; // before the table: a window that isn't there must not cost a lookup
+        let sid = self.new_lookup();
         let mut matches: Vec<Value> = Vec::new();
-        let roots = self.roots(parsed, pin)?;
         for (root, _) in roots {
             let mut stack = vec![Self::build_cached(&root, &cr)?];
             while matches.len() < limit {
@@ -984,11 +1027,16 @@ impl State {
             }
         }
         probe.flags.insert("first".into(), json!(true));
+        let mut looks = 0usize;
         loop {
             clock.check()?;
             let found = if ["name", "role", "id", "text"].iter().any(|k| probe.has(k)) {
-                self.find(&probe, None, clock)
-                    .map(|v| v["matches"].as_array().is_some_and(|m| !m.is_empty()))
+                self.find(&probe, None, clock).map(|v| {
+                    if let Some(sid) = v["snapshot"].as_str() {
+                        self.drop_lookup(sid); // nobody is given this probe's ref
+                    }
+                    v["matches"].as_array().is_some_and(|m| !m.is_empty())
+                })
             } else {
                 self.target_windows(&probe, None).map(|w| !w.is_empty())
             }
@@ -999,7 +1047,8 @@ impl State {
             if Instant::now() >= deadline {
                 return Err(Fail::safe("the condition wasn't met in time"));
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(WAIT_POLLS_MS[looks.min(WAIT_POLLS_MS.len() - 1)]));
+            looks += 1;
         }
     }
 

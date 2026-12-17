@@ -23,7 +23,7 @@ from typing import Any
 
 from ..contracts import NativeError
 from .desktop import DesktopError, Parsed, Target
-from .uia import MAX_SNAPSHOTS, UIADriver, parse_chord
+from .uia import MAX_LOOKUPS, MAX_SNAPSHOTS, UIADriver, parse_chord
 from .winutil import process_elevated, process_path
 
 # Observe commands that never produce or take a ref: always the helper's when it can be used.
@@ -52,7 +52,7 @@ class NativeUIADriver(UIADriver):
         super().__init__(**kwargs)
         self._source = source
         self.native_refs = native_refs
-        self._native_sids: OrderedDict[str, None] = OrderedDict()   # snapshots the helper holds (mirrors its table)
+        self._native_sids: OrderedDict[str, bool] = OrderedDict()   # ids the helper holds: True for a `find` lookup
 
     # ------------------------------------------------------------------ helper access
     def _helper(self, command: str = "") -> Any | None:
@@ -87,9 +87,8 @@ class NativeUIADriver(UIADriver):
             return answer["windows"][0]
         return super()._describe(hwnd, title, cls)
 
-    def running(self, exe: str) -> bool:
-        answer = self._ask("uia.running", {"exe": exe})
-        return bool(answer["running"]) if answer is not None else super().running(exe)
+    # `running` stays Python's: AppGate asks it on the asyncio loop, where a call to a slow helper would hold up
+    # the chats, the bot and the API for its whole timeout.
 
     # ------------------------------------------------------------------ refs
     def _sid(self, ref: str) -> str | None:
@@ -152,7 +151,8 @@ class NativeUIADriver(UIADriver):
         return False
 
     def run(self, command: str, parsed: Parsed, stdin: str | None, target: Target | None = None) -> dict[str, Any]:
-        if not self._goes_native(command, parsed) or self._helper(command) is None:
+        helper = self._helper(command) if self._goes_native(command, parsed) else None
+        if helper is None:
             return super().run(command, parsed, stdin, target)
         if command == "press":
             keys = [p for p in parsed.positional if not p.startswith("@")]
@@ -166,7 +166,6 @@ class NativeUIADriver(UIADriver):
             params["stdin"] = stdin
         if target is not None and target.hwnds and command != "wait":     # wait looks for windows coming and going
             params["target"] = {"hwnds": list(target.hwnds), "owners": list(target.owners)}
-        helper = self._helper(command)
         acting = command in NATIVE_ACT
         try:
             answer = helper.call("uia.run", params, timeout=CALL_TIMEOUT)
@@ -179,9 +178,12 @@ class NativeUIADriver(UIADriver):
             return super().run(command, parsed, stdin, target)        # nothing was changed: ask Python instead
         data = _unwrap(answer)
         if command in SNAPSHOT_MAKERS and isinstance(data, dict) and data.get("snapshot"):
-            self._native_sids[str(data["snapshot"])] = None
-            while len(self._native_sids) > MAX_SNAPSHOTS:
-                self._native_sids.popitem(last=False)
+            # the helper's two tables, mirrored: `find` matches are lookups, kept apart from snapshots
+            lookup = command == "find"
+            self._native_sids[str(data["snapshot"])] = lookup
+            same_kind = [sid for sid, kind in self._native_sids.items() if kind == lookup]
+            for sid in same_kind[:max(0, len(same_kind) - (MAX_LOOKUPS if lookup else MAX_SNAPSHOTS))]:
+                del self._native_sids[sid]
         return data
 
 

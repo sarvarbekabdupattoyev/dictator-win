@@ -71,6 +71,11 @@ def drivers(helper, title):
     native.close()
 
 
+def locked() -> bool:
+    from dictator.winctl.winutil import session_locked
+    return bool(session_locked())
+
+
 def run(driver, command, *args, target=True):
     """What DesktopControl does: target() then run(), both on the driver's thread."""
     from dictator.winctl.desktop import parse_args
@@ -145,6 +150,7 @@ def test_the_two_drivers_list_the_same_windows(drivers):
 
 @pytest.mark.parametrize("args", [
     ("-i", "--compact"), ("--compact",), ("-i",), ("--max-depth", "2"), ("-i", "--compact", "--limit", "3"),
+    ("-i", "--compact", "--visible"), ("--visible",),
 ])
 def test_snapshot_is_equal(drivers, title, args):
     py, native = drivers
@@ -152,6 +158,33 @@ def test_snapshot_is_equal(drivers, title, args):
     b = run(native, "snapshot", "--app", title, *args)
     assert norm({**a, "tree": strip_rects(a["tree"])}) == norm({**b, "tree": strip_rects(b["tree"])})
     assert a["elements"] > 0
+
+
+def test_a_visible_snapshot_leaves_out_what_is_off_screen(drivers, title):
+    for driver in drivers:
+        full = run(driver, "snapshot", "--app", title, "-i", "--compact")
+        seen = run(driver, "snapshot", "--app", title, "-i", "--compact", "--visible")
+        assert "offscreen_left_out" not in full and "{offscreen" not in seen["tree"] and ",offscreen" not in seen["tree"]
+        assert seen["elements"] + seen["offscreen_left_out"] == full["elements"]
+        assert seen["elements"] > 0
+
+
+def test_window_states_follow_the_window(drivers, title):
+    """What an action's `after` block is built from (winctl/settle.py)."""
+    from dictator.winctl.desktop import parse_args
+    py, native = drivers
+    for driver in drivers:
+        parsed = parse_args(["--app", title])
+        pinned = asyncio.run(driver.submit(lambda d=driver, p=parsed: d.target("minimize", p)))
+        states = asyncio.run(driver.submit(lambda d=driver, t=pinned: d.window_states(t)))
+        mine = states[pinned.hwnds[0]]
+        assert mine.title == title and mine.state == "normal" and mine.rect[2] > 0 and mine.rect[3] > 0
+    run(native, "minimize", "--app", title)
+    time.sleep(0.3)
+    assert asyncio.run(py.submit(lambda: py.window_states(pinned)))[pinned.hwnds[0]].state == "minimized"
+    run(native, "restore", "--app", title)
+    time.sleep(0.4)
+    assert asyncio.run(py.submit(lambda: py.window_states(pinned)))[pinned.hwnds[0]].state == "normal"
 
 
 def test_snapshot_rectangles_agree_within_a_pixel(drivers, title):
@@ -401,13 +434,16 @@ def test_window_commands(drivers, title):
     assert now["hwnd"] == start["hwnd"]
     assert try_run(py, "resize-window", "--app", title, "--width", "5") == \
         try_run(native, "resize-window", "--app", title, "--width", "5")
-    assert try_run(py, "close-app") == try_run(native, "close-app") == {
-        "error": "close-app needs --app or --window", "retry": "no"}
+    if not locked():        # with no --app the command looks at the window in front: the lock screen has none
+        assert try_run(py, "close-app") == try_run(native, "close-app") == {
+            "error": "close-app needs --app or --window", "retry": "no"}
     assert try_run(py, "minimize", "--app", "no-such-app-xyz") == try_run(native, "minimize", "--app", "no-such-app-xyz")
 
 
 def test_clipboard_through_both_drivers(drivers):
     py, native = drivers
+    if locked():
+        pytest.skip("the clipboard can't be opened while the PC is locked")
     import win32clipboard
     win32clipboard.OpenClipboard()
     try:
