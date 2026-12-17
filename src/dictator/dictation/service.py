@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 
 from ..contracts import NativeError
-from . import clock, l10n
+from . import clock, engine_bench, l10n
 from . import settings as settings_mod
 from .audio_core import Levels, wav_bytes
 from .cleanup import Cleaner
@@ -141,6 +141,9 @@ class DictationService:
                                              active=self._native_chosen,
                                              default_languages=lambda: candidate_languages(self.settings), log=self.log)
         self.cleaner = Cleaner(None, self.log)
+        # What `automatic` picks on this PC: the stored native-vs-faster-whisper benchmark (engine_bench.py)
+        self._measurements = engine_bench.load(self.state_dir / engine_bench.RECORD_FILE)
+        self._machine: str | None = None
         self._started = False
         self._hook: Any = None
         self._mutex: int | None = None
@@ -190,15 +193,16 @@ class DictationService:
         if self._started:
             return
         self._started = True
+        self.reload_benchmark(refresh=False)
         s = self._settings
         if self._silencer is None:
             from .silencer import Silencer
             self._silencer = Silencer(self.state_dir / "dictation-silenced.json", self.log)
             self._silencer.recover()
-        if not self._native_chosen() or not self.native_whisper.usable():
-            self.worker.start()             # with the native engine chosen, faster-whisper starts when it is needed
         if self._native_chosen():
-            self.native_whisper.prepare()   # download (verified) what is missing, load it warm
+            self.native_whisper.prepare()   # its GPU, download (verified) what is missing, load it warm
+        if not self._native_chosen() or not (self.native_whisper.usable() or self.native_whisper.pending()):
+            self.worker.start()             # with the native engine chosen, faster-whisper starts when it is needed
         self._build_driver()
         if sys.platform == "win32":
             self._start_windows()
@@ -302,7 +306,28 @@ class DictationService:
         return self.harness.components.get("native") if self.harness is not None else None
 
     def _native_chosen(self) -> bool:
-        return self._settings.engine == "native"
+        """The native engine is the one to use: chosen, or `automatic` and the benchmark prefers it here."""
+        engine = self._settings.engine
+        return engine == "native" or (engine == "automatic" and self._native_preferred())
+
+    def _native_preferred(self) -> bool:
+        s = self._settings
+        if not self._measurements:
+            return False
+        if self._machine is None:
+            self._machine = engine_bench.machine_id()
+        from .. import __version__
+        return engine_bench.native_preferred(self._measurements, whisper_model=s.whisper_model,
+                                             whisper_device=s.whisper_device, machine=self._machine,
+                                             version=__version__)
+
+    def reload_benchmark(self, refresh: bool = True) -> None:
+        """Reads the stored benchmark again (after scripts/bench_whisper.py --store, or a Settings action)."""
+        self._measurements = engine_bench.load(self.state_dir / engine_bench.RECORD_FILE)
+        if refresh:
+            if self._started and self._native_chosen():
+                self.native_whisper.prepare()
+            self._refresh_plan()
 
     def _llm_client(self) -> Any:
         if self._llm is not None:
@@ -518,7 +543,7 @@ class DictationService:
                 def job() -> None:
                     wanted = recognizer.detected_language and [recognizer.detected_language] or languages
                     try:
-                        if not self.native_whisper.usable():
+                        if not self.native_whisper.usable(resolve=True):
                             raise NativeError("unavailable", self.native_whisper.reason() or "")
                         reply = self.native_whisper.transcribe(clip, wanted)
                     except NativeError as e:
@@ -758,25 +783,27 @@ class DictationService:
         s = self._settings
         self._languages = candidate_languages(s)
         w = self.worker.status
-        native = s.engine == "native" and self.native_whisper.usable()
+        native = self._native_chosen() and self.native_whisper.usable()
         # With the native engine chosen faster-whisper may not have been started; submit() starts it on first use,
         # so while dictation runs a stopped worker still counts, and it is warmed up as soon as it is needed.
         startable = self._started and w.state == "stopped"
         ready = w.state in ("starting", "loading", "ready") or startable
-        if startable and not native:
+        waiting = self._native_chosen() and self.native_whisper.pending()   # its GPU check: about a second
+        if startable and not native and not waiting:
             threading.Thread(target=self.worker.start, name="dictation-whisper-start", daemon=True).start()
         reason = None
         if w.state == "failed":
             reason = w.error or EnginePlan.WHISPER_UNAVAILABLE
         plan = EnginePlan.choose(s.engine, whisper_ready=ready, whisper_reason=reason,
                                  external=bool(self._external_transcribers()), languages=tuple(self._languages),
-                                 native_ready=native)
+                                 native_ready=native, prefer_native=s.engine == "automatic" and native)
         if self.driver is not None:
             self.driver.set_plan(plan)
         self.status.engine = plan.primary or ""
         self.status.model, self.status.device = w.model, w.device
-        if native and (model := self.native_whisper.model()) is not None:
-            self.status.model, self.status.device = model.name, "cpu (native)"
+        if plan.primary == "native" and (model := self.native_whisper.model()) is not None:
+            device = self.native_whisper.loaded_device or ("gpu" if self.native_whisper.gpu() else "cpu")
+            self.status.model, self.status.device = model.name, f"{device} (native)"
         self.status.languages = list(self._languages)
         self._set_status()
 
@@ -792,11 +819,11 @@ class DictationService:
                 self._command(lambda: (self.gesture.apply(new.gesture_configuration), self._update_policy()))
         if delta.engine:
             if (old.whisper_model, old.whisper_device) != (new.whisper_model, new.whisper_device):
-                if self.worker.status.state != "stopped" or (self._started and new.engine != "native"):
+                if self.worker.status.state != "stopped" or (self._started and not self._native_chosen()):
                     self.worker.restart(self._whisper_config())
                 else:
                     self.worker.config = self._whisper_config()
-            if self._started and new.engine == "native":
+            if self._started and self._native_chosen():
                 if not self.native_whisper.usable() and self.worker.status.state == "stopped":
                     self.worker.start()
                 self.native_whisper.prepare()

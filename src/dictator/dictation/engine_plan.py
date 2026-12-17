@@ -7,7 +7,9 @@ Windows engine kinds:
   agent container, a cloud engine). No further fallback, like Whisper-in-VM upstream.
 - "native": Whisper (whisper.cpp) in the native helper, dictator-native.exe (whisper_native.py). Its recognizer
   falls back to faster-whisper by itself for any transcription the helper cannot do, so the plan treats it like
-  "whisper". Chosen only explicitly for now: what "automatic" picks is decided by the benchmark (T09).
+  "whisper". Chosen explicitly, or by "automatic" when the benchmark stored for this PC and these settings shows it
+  at least as accurate and faster (`prefer_native`, engine_bench.py) and it can run now; else "automatic" is
+  faster-whisper, as before.
 """
 from __future__ import annotations
 
@@ -121,7 +123,8 @@ class EnginePlan:
 
     @staticmethod
     def choose(choice: str, *, whisper_ready: bool, whisper_reason: str | None = None,
-               external: bool = False, languages: tuple[str, ...] = (), native_ready: bool = False) -> EnginePlan:
+               external: bool = False, languages: tuple[str, ...] = (), native_ready: bool = False,
+               prefer_native: bool = False) -> EnginePlan:
         if choice == "native":
             # Ready when the helper can run it or faster-whisper can stand in for it.
             if native_ready or whisper_ready:
@@ -135,6 +138,8 @@ class EnginePlan:
             if external:
                 return EnginePlan(choice, "external", languages=languages)
             return EnginePlan(choice, unavailable_reason=EnginePlan.EXTERNAL_UNAVAILABLE)
+        if prefer_native and native_ready:
+            return EnginePlan("automatic", "native", "external" if external else None, languages=languages)
         if whisper_ready:
             return EnginePlan("automatic", "whisper", "external" if external else None, languages=languages)
         if external:

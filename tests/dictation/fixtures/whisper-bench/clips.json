@@ -1,0 +1,118 @@
+{
+  "clips": [
+    {
+      "clip": "uz-5s",
+      "file": "uz-5s.ogg",
+      "language": "uz",
+      "seconds": 5.28,
+      "reference": "Dastlab ko'ylakka sharqdagi Vizantiya madaniyati kuchli ta'sir ko'rsatdi.",
+      "sources": [
+        "FLEURS dev uz_uz 10922121881550975678.wav (sentence 1621)"
+      ],
+      "sha256": "62c2370d2f82412618950cd8586738464f2e66d2c80ad1bad6061f3336852edc"
+    },
+    {
+      "clip": "uz-15s",
+      "file": "uz-15s.ogg",
+      "language": "uz",
+      "seconds": 14.52,
+      "reference": "Ayrim hayvonlar, masalan, fillar va jirafalar mashinalarga yaqin kelishga moyil hamda standart uskunalar yaxshi tomosha qilish imkonini beradi.",
+      "sources": [
+        "FLEURS dev uz_uz 10737699692126135459.wav (sentence 1594)"
+      ],
+      "sha256": "37b320c1d192a21e6dfc800729b5a6c273c3122bdd6d401f2fc0a48d4f9c4871"
+    },
+    {
+      "clip": "uz-60s",
+      "file": "uz-60s.ogg",
+      "language": "uz",
+      "seconds": 60.02,
+      "reference": "Jarohatlanganlar shifoxonaga olib borilgandan so'ng to'qnashuv tugagach, qolgan mahbuslarning taxminan 40 nafari hovlida qoldi va o'z kameralariga qaytishdan bosh tortdi. Bu Martellining to'rt yil ichidagi beshinchi CEPidir. Iltimos, bu joyga u loyiq bo'lgan sharaf, jiddiylik va hurmat bilan munosabatda bo'ling. Xolokast yoki fashistlar haqida hazil qilmang. Ko'pchilik hollarda xorijdagi yillik kurslarga kirish mamlakatingizdagi oliy o'quv yurtlariga kirish imkoniyatlaringizni haqiqatda yaxshilashi mumkin. Fazodagi sun'iy yo'ldosh chaqiruvni qabul qilib, keyin uni deyarli shu zahoti ortga qaytaradi. Metrik tizimni qo'llash, absolyutizmdan respublikachilikka o'tish, millatchilik va davlatning yakka hukmdorga emas, xalqqa tegishli ekani haqidagi aqida kabi ko'plab ijtimoiy va siyosiy ta'sirlar bor.",
+      "sources": [
+        "FLEURS dev uz_uz 11765387204919798917.wav (sentence 1514)",
+        "FLEURS dev uz_uz 10546612725680276832.wav (sentence 1515)",
+        "FLEURS dev uz_uz 10121576434079333151.wav (sentence 1516)",
+        "FLEURS dev uz_uz 12396954176378620142.wav (sentence 1519)",
+        "FLEURS dev uz_uz 12193155390125088922.wav (sentence 1521)",
+        "FLEURS dev uz_uz 10966906803469599761.wav (sentence 1524)"
+      ],
+      "sha256": "c534cccc508a664062ea1a97aa11b94ac9ab1e9578cd28eda3db1046d87a77ba"
+    },
+    {
+      "clip": "ru-5s",
+      "file": "ru-5s.ogg",
+      "language": "ru",
+      "seconds": 4.8,
+      "reference": "О первых случаях заболевания в этом сезоне было сообщено в июле.",
+      "sources": [
+        "FLEURS dev ru_ru 10221250944584729444.wav (sentence 1587)"
+      ],
+      "sha256": "6e2a75d230b42d73d450e728ba33aa70dd7de6959a215fc2181a88f7b7eb7f8a"
+    },
+    {
+      "clip": "ru-15s",
+      "file": "ru-15s.ogg",
+      "language": "ru",
+      "seconds": 15.12,
+      "reference": "Исследователи предположили, что, несмотря на то, что это хвост молодого динозавра, данный образец имеет оперение взрослой особи, а не пух цыплёнка.",
+      "sources": [
+        "FLEURS dev ru_ru 11755387280235189787.wav (sentence 1563)"
+      ],
+      "sha256": "4dc4a40abb27cdbef92198dd573e6d56948f859a6521414a7068bae3ca390318"
+    },
+    {
+      "clip": "ru-60s",
+      "file": "ru-60s.ogg",
+      "language": "ru",
+      "seconds": 62.38,
+      "reference": "ООН также надеется завершить создание фонда помощи странам, страдающим от глобального потепления, для борьбы с его последствиями. У этой новой среды есть другие ресурсы и другие конкуренты, поэтому новой популяции будут необходимы другие характеристики или изменения, по сравнению с теми, которые у неё были раньше, чтобы стать сильным соперником. Когда драка прекратилась, после того как раненые были доставлены в больницу, еще около 40 заключенных остались во дворе и отказались возвращаться в свои камеры. Пожалуйста, относитесь к этому месту со всем достоинством, серьёзностью и уважением, которых оно заслуживает. Не шутите про Холокост и нацистов. Исследования в области ИИ включают в себя создание машин для автоматизации задач, требующих интеллектуального поведения.",
+      "sources": [
+        "FLEURS dev ru_ru 11650213950805746980.wav (sentence 1510)",
+        "FLEURS dev ru_ru 11229318337232860387.wav (sentence 1512)",
+        "FLEURS dev ru_ru 11045999658009248618.wav (sentence 1514)",
+        "FLEURS dev ru_ru 10479463149729837036.wav (sentence 1516)",
+        "FLEURS dev ru_ru 12333591673744602709.wav (sentence 1517)"
+      ],
+      "sha256": "130aba7538bc3d8ef4d9cf50e53c54a76716f06a1f7620915e0a5c67fb6b267a"
+    },
+    {
+      "clip": "en-5s",
+      "file": "en-5s.ogg",
+      "language": "en",
+      "seconds": 4.92,
+      "reference": "It had been scheduled to be cut down on Tuesday, but was saved after an emergency court ruling.",
+      "sources": [
+        "FLEURS dev en_us 11030046932175288954.wav (sentence 1530)"
+      ],
+      "sha256": "f883c2b107d12e16709fbdb9ad00a5cd69cc9c6ecd145d95800180d80e6b2d21"
+    },
+    {
+      "clip": "en-15s",
+      "file": "en-15s.ogg",
+      "language": "en",
+      "seconds": 14.88,
+      "reference": "The feathers' structure suggests that they were not used in flight but rather for temperature regulation or display. The researchers suggested that, even though this is the tail of a young dinosaur, the sample shows adult plumage and not a chick's down.",
+      "sources": [
+        "FLEURS dev en_us 11749025522585121757.wav (sentence 1546)"
+      ],
+      "sha256": "9f88c7eb66b7172448054abfa92e55114a0b71e1d54783906ae9e61bfeff13e0"
+    },
+    {
+      "clip": "en-60s",
+      "file": "en-60s.ogg",
+      "language": "en",
+      "seconds": 60.9,
+      "reference": "The U.N. also hopes to finalize a fund to help countries affected by global warming to cope with the impacts. Soon, officers equipped with riot gear entered the yard and cornered the inmates with tear gas. Argentina is well known for having one of the best polo teams and players in the world. Research in AI involves making machines to automate tasks that require intelligent behavior. A former Filipino policeman has kept Hong Kong tourists hostage by hijacking their bus in Manila, the capital of the Philippines. Out of 1,400 people polled prior to the 2010 federal election, those who oppose Australia becoming a republic grew by 8 per cent since 2008. The satellite in space gets the call and then reflects it back down, almost instantly.",
+      "sources": [
+        "FLEURS dev en_us 1009709090964908274.wav (sentence 1510)",
+        "FLEURS dev en_us 10927605878527486298.wav (sentence 1511)",
+        "FLEURS dev en_us 11771680184554370328.wav (sentence 1513)",
+        "FLEURS dev en_us 10885549230041454053.wav (sentence 1517)",
+        "FLEURS dev en_us 10807778671969097912.wav (sentence 1518)",
+        "FLEURS dev en_us 11607118204495423532.wav (sentence 1520)",
+        "FLEURS dev en_us 11840539862172308240.wav (sentence 1521)"
+      ],
+      "sha256": "93ddac3ac69e98672ea41b2f4c95181f3376a3a918b14ad2b863e94719c34a29"
+    }
+  ]
+}

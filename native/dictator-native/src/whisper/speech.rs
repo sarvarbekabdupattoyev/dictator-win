@@ -1,6 +1,11 @@
 //! Speech-only audio, as faster-whisper's `vad_filter=True` does it: the VAD's speech segments are cut out and
 //! joined, Whisper hears only those (no hallucinated words in long silences, language detection on speech), and the
 //! segment times are mapped back onto the original clip.
+//!
+//! whisper.cpp's Silero (the GGML port) is slower to rise at a speech onset than the ONNX model faster-whisper runs:
+//! on a clip whose first word starts at once its probability passes 0.5 about 0.6-0.9 s later than faster-whisper's
+//! (T09: 1.09 s against 0.51 s on the FLEURS clip `en-5s`), so the 400 ms pad alone cut "It had been" off the start.
+//! Each speech chunk therefore starts [`ONSET_LEAD`] earlier; its end keeps the pad.
 
 /// Speech chunks of a clip, in samples of the original audio, sorted and not overlapping.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -11,13 +16,17 @@ pub struct SpeechMap {
 /// Samples per centisecond at 16 kHz (whisper.cpp's VAD reports centiseconds).
 const PER_CS: f32 = 160.0;
 
+/// How much earlier than the VAD says each speech chunk starts (800 ms at 16 kHz; see the module notes).
+pub const ONSET_LEAD: usize = 800 * 16;
+
 impl SpeechMap {
-    /// From VAD segments in centiseconds (start, end); clamped to `len`, merged where the padding made them touch.
-    pub fn from_centiseconds(segments: &[(f32, f32)], len: usize) -> Self {
+    /// From VAD segments in centiseconds (start, end), each started `lead` samples earlier; clamped to `len`, merged
+    /// where the padding made them touch.
+    pub fn from_centiseconds(segments: &[(f32, f32)], len: usize, lead: usize) -> Self {
         let mut spans: Vec<(usize, usize)> = segments
             .iter()
             .filter(|(a, b)| a.is_finite() && b.is_finite())
-            .map(|&(a, b)| (to_samples(a, len), to_samples(b, len)))
+            .map(|&(a, b)| (to_samples(a, len).saturating_sub(lead), to_samples(b, len)))
             .filter(|(a, b)| a < b)
             .collect();
         spans.sort_unstable();
@@ -94,9 +103,20 @@ mod tests {
                 (f32::NAN, 1.0),
             ],
             72_000,
+            0,
         );
         assert_eq!(map.chunks, vec![(8_000, 19_200), (48_000, 64_000)]);
         assert_eq!(map.len(), 11_200 + 16_000);
+    }
+
+    #[test]
+    fn chunks_start_earlier_by_the_lead_and_merge() {
+        // 0.5-1.0 s and 2.0-3.0 s with an 800 ms lead: 0-1.0 s (clamped at 0) and 1.2-3.0 s.
+        let map = SpeechMap::from_centiseconds(&[(50.0, 100.0), (200.0, 300.0)], 64_000, ONSET_LEAD);
+        assert_eq!(map.chunks, vec![(0, 16_000), (19_200, 48_000)]);
+        // 0.5-1.0 s and 1.5-2.0 s: the lead makes them touch.
+        let map = SpeechMap::from_centiseconds(&[(50.0, 100.0), (150.0, 200.0)], 64_000, ONSET_LEAD);
+        assert_eq!(map.chunks, vec![(0, 32_000)]);
     }
 
     #[test]
@@ -123,7 +143,7 @@ mod tests {
         assert_eq!(whole.speech(&[1.0, 2.0, 3.0, 4.0, 5.0]).len(), 5);
         assert_eq!(whole.original(3), 3);
         assert!(SpeechMap::whole(0).is_empty());
-        assert!(SpeechMap::from_centiseconds(&[], 100).is_empty());
+        assert!(SpeechMap::from_centiseconds(&[], 100, ONSET_LEAD).is_empty());
         assert_eq!(SpeechMap::default().original(7), 7);
     }
 }

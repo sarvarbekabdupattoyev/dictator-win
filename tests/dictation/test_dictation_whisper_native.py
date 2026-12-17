@@ -1,5 +1,6 @@
-"""Whisper in the native helper: GGML model pins and fetch, NativeWhisper (load, transcribe, fallback rules),
-NativeTranscriber, the `native` engine plan and the dictation recognizer's fallback to faster-whisper."""
+"""Whisper in the native helper: GGML model pins and fetch, NativeWhisper (load, transcribe, fallback rules, the
+helper's GPUs), NativeTranscriber, the `native` engine plan, `automatic` from the stored benchmark and the dictation
+recognizer's fallback to faster-whisper."""
 from __future__ import annotations
 
 import asyncio
@@ -40,6 +41,7 @@ class StubHelper:
         self.fail: dict[str, list[NativeError]] = {}
         self.subscribers: dict[str, list] = {}
         self.heard: list[np.ndarray] = []
+        self.gpus: list[str] = []                       # the helper's GPU devices (a CPU build: none)
         self.reply = {"text": " Hello there ", "language": "en", "confidence": 0.9, "timings": {"total_ms": 5}}
 
     def use(self, capability, *, wait=0.0):
@@ -59,9 +61,13 @@ class StubHelper:
         queued = self.fail.get(method)
         if queued:
             raise queued.pop(0)
+        if method == "whisper.devices":
+            return {"backends": ["vulkan"] if self.gpus else [], "devices": [{"description": g} for g in self.gpus]}
         if method == "whisper.load":
             self.loaded = True
-            return {"already_loaded": False, "status": {"state": "ready"}}
+            gpu = params["device"] == "gpu"
+            return {"already_loaded": False, "status": {"state": "ready", "device": "gpu" if gpu else "cpu",
+                                                        "gpu": self.gpus[0] if gpu else ""}}
         if method == "whisper.transcribe":
             if not self.loaded:
                 raise NativeError("unavailable", "no Whisper model is loaded")
@@ -88,6 +94,8 @@ def native(tmp_path):
     nw = NativeWhisper(lambda: helper, tmp_path / "cache", lambda: (settings["model"], settings["device"]),
                        tmp_dir=lambda: tmp_path, threads=4)
     place(nw.root, ggml_models.MODELS["small"], ggml_models.VAD)
+    assert nw.devices() == []                          # a CPU-only helper, as the app asks it in prepare()
+    helper.calls.clear()
     return SimpleNamespace(nw=nw, helper=helper, settings=settings, tmp=tmp_path)
 
 
@@ -128,8 +136,12 @@ def test_the_native_engine_kind_and_plan():
     assert EnginePlan.choose("native", whisper_ready=True, native_ready=False).primary == "native"
     p = EnginePlan.choose("native", whisper_ready=False, whisper_reason="no model", native_ready=False)
     assert p.primary is None and p.unavailable_reason == "no model"
-    # automatic is unchanged (T09 decides), and native may fall back once to an external engine like whisper.
+    # automatic: native only when the benchmark prefers it and it can run (T09); native may fall back once to an
+    # external engine like whisper.
     assert EnginePlan.choose("automatic", whisper_ready=True, native_ready=True).primary == "whisper"
+    assert EnginePlan.choose("automatic", whisper_ready=True, native_ready=False, prefer_native=True).primary == "whisper"
+    assert EnginePlan.choose("automatic", whisper_ready=False, native_ready=True, prefer_native=True, external=True) \
+        == EnginePlan("automatic", "native", "external")
     plan = EnginePlan("automatic", "native", "external")
     assert Fallback.backup("native", plan, retried=False) == "external"
     assert Fallback.decide("native", failure(failed("x")), -10.0, plan, False).kind == "retry"
@@ -139,6 +151,11 @@ def test_the_native_engine_kind_and_plan():
 def test_float_wav_and_timeouts():
     x = np.array([0.5, -0.25, 1.0], dtype=np.float32)
     assert np.array_equal(read_float_wav(float_wav(x)), x)
+    # A float WAV (Python's `wave` reads PCM only) still decodes, through PyAV, instead of raising wave.Error.
+    pytest.importorskip("av")
+    from dictator.dictation.whisper_engine import decode
+    tone = (0.5 * np.sin(np.arange(16_000) / 10)).astype(np.float32)
+    assert np.allclose(decode(float_wav(tone)), tone, atol=1e-4)
     assert call_timeout(0) == 30.0 and call_timeout(16_000 * 60) == 210.0 and call_timeout(10**9) == 1800.0
 
 
@@ -205,21 +222,25 @@ def test_too_long_and_errors_propagate(native):
     assert not list(native.tmp.glob("whisper-*.wav"))
 
 
-def test_prepare_downloads_what_is_missing_then_loads(tmp_path):
+@pytest.mark.parametrize(("gpus", "model", "device"), [([], "small", "cpu"), (["GPU X"], "large-v3-turbo", "gpu")])
+def test_prepare_looks_for_a_gpu_downloads_what_is_missing_then_loads(tmp_path, gpus, model, device):
     helper = StubHelper()
+    helper.gpus = gpus
     fetched = []
 
-    def fetch(model, root, *_a):
-        fetched.append(model.name)
-        place(root, model)
-        return root / model.file
+    def fetch(m, root, *_a):
+        fetched.append(m.name)
+        place(root, m)
+        return root / m.file
     changed = threading.Event()
     nw = NativeWhisper(lambda: helper, tmp_path / "cache", lambda: ("auto", "auto"), fetch=fetch,
                        on_change=changed.set)
-    assert not nw.usable()
+    assert not nw.usable() and "GPU" in nw.reason()
     nw.prepare()
     assert changed.wait(5)
-    assert fetched == ["silero-v5.1.2", "small"] and nw.usable() and helper.names() == ["whisper.load"]
+    assert fetched == ["silero-v5.1.2", model] and nw.usable()
+    assert helper.names() == ["whisper.devices", "whisper.load"] and helper.calls[1][1]["device"] == device
+    assert nw.loaded_device == ("gpu (GPU X)" if gpus else "cpu")
 
 
 def test_a_ready_helper_is_warmed_when_the_engine_is_chosen(native):
@@ -230,7 +251,7 @@ def test_a_ready_helper_is_warmed_when_the_engine_is_chosen(native):
         if native.helper.loaded:
             break
         threading.Event().wait(0.02)
-    assert native.helper.names() == ["whisper.load"]
+    assert native.helper.names() == ["whisper.devices", "whisper.load"]     # a new helper: its GPUs asked again
 
 
 # ------------------------------------------------------------------------------------------------- NativeTranscriber
@@ -380,14 +401,47 @@ def test_a_failed_load_is_not_retried_until_something_changes(native):
         native.nw.ensure_loaded()
     assert native.helper.names() == ["whisper.load"]   # not asked again
     native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="ready"))
-    assert native.nw.usable()
+    assert not native.nw.usable()                       # a new helper: its GPUs are not known yet
+    assert native.nw.usable(resolve=True)
     native.nw.transcribe(np.zeros(160, np.float32), ["en"])
-    assert native.helper.names() == ["whisper.load", "whisper.load", "whisper.transcribe"]
+    assert native.helper.names() == ["whisper.load", "whisper.devices", "whisper.load", "whisper.transcribe"]
 
 
-def test_a_gpu_setting_leaves_it_to_faster_whisper(native):
+def test_a_gpu_setting_without_a_gpu_in_the_helper_leaves_it_to_faster_whisper(native):
     native.settings["device"] = "cuda"
-    assert native.nw.reason() == "the native engine runs on the CPU only"
+    assert native.nw.reason() == "the native helper has no GPU to use"
+
+
+def test_the_gpu_of_a_gpu_build_runs_large_v3_turbo_for_auto(tmp_path):
+    helper = StubHelper()
+    helper.gpus = ["NVIDIA GeForce RTX X", "Intel UHD"]
+    settings = {"model": "auto", "device": "auto"}
+    nw = NativeWhisper(lambda: helper, tmp_path / "cache", lambda: (settings["model"], settings["device"]),
+                       tmp_dir=lambda: tmp_path, threads=4)
+    place(nw.root, ggml_models.MODELS["large-v3-turbo"], ggml_models.MODELS["small"], ggml_models.VAD)
+    assert "not looked for a GPU" in nw.reason()
+    assert nw.usable(resolve=True) and nw.gpu() and nw.model().name == "large-v3-turbo"
+    nw.transcribe(np.zeros(160, np.float32), ["uz"])
+    load = next(p for m, p in helper.calls if m == "whisper.load")
+    assert load["device"] == "gpu" and load["model_path"].endswith("ggml-large-v3-turbo.bin")
+    assert nw.loaded_device == "gpu (NVIDIA GeForce RTX X)"
+    settings["device"] = "cpu"                         # the CPU asked for: small on the CPU, the GPU never used
+    assert not nw.gpu() and nw.model().name == "small"
+    nw.transcribe(np.zeros(160, np.float32), ["uz"])
+    load = [p for m, p in helper.calls if m == "whisper.load"][-1]
+    assert load["device"] == "cpu" and load["model_path"].endswith("ggml-small.bin")
+    assert helper.names().count("whisper.devices") == 1       # asked once per helper process
+    settings["device"] = "cuda"
+    assert nw.reason() is None and nw._params(nw.model())["device"] == "gpu"
+
+
+def test_an_older_helper_without_devices_means_the_cpu_and_a_timeout_asks_again(native):
+    native.helper.fail["whisper.devices"] = [NativeError("timeout", "slow driver"), NativeError("unknown_method", "")]
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="ready"))
+    assert native.nw.devices() == [] and native.nw._gpus is None         # a timeout is not remembered
+    assert native.nw.devices() == [] and native.nw._gpus == []           # unknown_method: the CPU only
+    assert native.nw.usable() and not native.nw.gpu()
+    assert native.helper.names() == ["whisper.devices", "whisper.devices"]
 
 
 def test_a_timeout_cancels_the_helpers_job_before_falling_back(native):
@@ -406,3 +460,97 @@ def test_temporary_wavs_left_by_a_crash_are_swept(native):
     os.utime(old, (1, 1))
     native.nw.transcribe(np.zeros(160, np.float32), ["en"])
     assert not old.exists() and fresh.exists()
+
+
+# ------------------------------------------------------------------------------------------------- automatic
+def stored_measurement(service, *, native_seconds: float, native_errors: int = 5):
+    from dictator import __version__
+    from dictator.dictation import engine_bench as eb
+
+    def run(engine, seconds, errors):
+        return eb.EngineRun(engine, "small", "cpu", 1.0, [eb.ClipResult(f"{lang}-5s", lang, seconds, seconds, errors,
+                                                                        100, errors, 500) for lang in ("uz", "en")])
+    s = service.settings
+    m = eb.Measurement(s.whisper_model, s.whisper_device, eb.machine_id(), __version__, "2026-12-17T10:00:00Z",
+                       run("native", native_seconds, native_errors), run("whisper", 1.0, 5))
+    eb.store(service.state_dir / eb.RECORD_FILE, m)
+
+
+def test_automatic_uses_native_only_when_the_stored_benchmark_prefers_it(tmp_path, native):
+    service = service_with(tmp_path, native)
+    service.update_settings(engine="automatic")
+    service.worker.status.state = "ready"
+    service._refresh_plan()
+    assert service.status.engine == "whisper"           # no measurement: faster-whisper, as before
+
+    stored_measurement(service, native_seconds=0.5)     # as accurate and faster
+    service.reload_benchmark()
+    assert service._native_chosen() and service.status.engine == "native"
+    assert service.status.device == "cpu (native)" and service.transcriber.active()
+
+    stored_measurement(service, native_seconds=0.5, native_errors=8)       # 3 points worse: faster-whisper
+    service.reload_benchmark()
+    assert service.status.engine == "whisper" and not service.transcriber.active()
+
+    stored_measurement(service, native_seconds=2.0)     # slower: faster-whisper
+    service.reload_benchmark()
+    assert service.status.engine == "whisper"
+
+
+def test_automatic_needs_a_measurement_for_the_current_settings(tmp_path, native):
+    service = service_with(tmp_path, native)
+    service.update_settings(engine="automatic")
+    service.worker.status.state = "ready"
+    stored_measurement(service, native_seconds=0.5)
+    service.reload_benchmark()
+    assert service.status.engine == "native"
+    service.update_settings(whisper_device="cpu")       # measured for auto, not for cpu
+    assert service.status.engine == "whisper"
+    native.helper.ready = False                         # preferred but the helper cannot run it now
+    service.update_settings(whisper_device="auto")
+    assert service._native_chosen() and service.status.engine == "whisper"
+
+
+def test_the_benchmark_is_read_when_the_service_is_made(tmp_path, native):
+    first = service_with(tmp_path, native)
+    first.update_settings(engine="automatic")
+    stored_measurement(first, native_seconds=0.5)
+    second = DictationService(state_dir=tmp_path / "state", cache_dir=tmp_path / "cache")
+    assert second._native_chosen()
+
+
+@pytest.mark.parametrize("gpu_check", ["answers", "times out"])
+def test_faster_whisper_waits_for_the_native_gpu_check_only_while_it_runs(tmp_path, native, gpu_check):
+    service = service_with(tmp_path, native)
+    native.helper.gpus = ["GPU X"]
+    place(native.nw.root, ggml_models.MODELS["large-v3-turbo"])
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="restarting"))   # a new helper: GPUs unknown
+    release = threading.Event()
+    call = native.helper.call
+
+    def slow_devices(method, params=None, timeout=5.0):
+        if method == "whisper.devices":
+            assert release.wait(5)
+            if gpu_check == "times out":
+                raise NativeError("timeout", "the driver is slow")
+        return call(method, params, timeout)
+    native.helper.call = slow_devices
+    service._started = True
+    native.nw.prepare()
+    assert native.nw.pending()
+    service._refresh_plan()
+    assert not service.worker.started.is_set()          # not while the GPU check runs
+    release.set()
+    for _ in range(250):
+        if not native.nw.pending():
+            break
+        threading.Event().wait(0.02)
+    if gpu_check == "answers":                          # native on the GPU: faster-whisper never needed
+        for _ in range(250):
+            if native.helper.loaded:
+                break
+            threading.Event().wait(0.02)
+        assert native.nw.usable() and native.nw.gpu() and not service.worker.started.wait(0.3)
+        assert service.status.engine == "native" and service.status.device.startswith("gpu")
+    else:                                               # no answer: faster-whisper is warmed up after all
+        assert service.worker.started.wait(5)

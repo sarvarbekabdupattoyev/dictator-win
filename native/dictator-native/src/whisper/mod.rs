@@ -1,9 +1,10 @@
 //! The `whisper` namespace: whisper.cpp (through `whisper-rs`) on one `whisper` thread, the model loaded once and
 //! kept warm (docs/NATIVE_HELPER.md, "Whisper (T06)"; study 05 §2.4, §5.4).
 //!
-//! Methods: `whisper.load` (model_path, threads, device, vad_model_path; answers when the model is ready),
-//! `whisper.status`, `whisper.transcribe` (clip id or WAV path, languages, preview; answers a transcript),
-//! `whisper.cancel` (one transcription by its request id, or all). Event: `whisper.status` (loading, ready, failed).
+//! Methods: `whisper.load` (model_path, threads, device cpu|auto|gpu, vad_model_path, flash_attn; answers when the
+//! model is ready), `whisper.status`, `whisper.devices` (the GPU backends built in and the GPU devices they see),
+//! `whisper.transcribe` (clip id or WAV path, languages, preview; answers a transcript), `whisper.cancel` (one
+//! transcription by its request id, or all). Event: `whisper.status` (loading, ready, failed).
 //!
 //! Jobs run one at a time in arrival order, with one exception so previews never delay a dictation's result: a
 //! preview still waiting is dropped (`busy`, "superseded") when any newer transcription arrives, and a final
@@ -11,6 +12,7 @@
 //! namespace by id, a WAV file only from a path Python wrote.
 
 pub mod engine;
+pub mod gpu;
 pub mod lang;
 pub mod speech;
 pub mod wav;
@@ -58,17 +60,23 @@ pub fn cpu_supported() -> bool {
     }
 }
 
-/// whisper.cpp's build and CPU summary ("AVX2 = 1 | FMA = 1 ..."), computed once.
+static SYSTEM_INFO: OnceLock<String> = OnceLock::new();
+
+/// whisper.cpp's build and CPU summary ("AVX2 = 1 | FMA = 1 ..."), computed once on the `whisper` thread: it walks
+/// ggml's backend registry, which in a GPU build starts the GPU driver (never on the reader thread). "" until then.
 fn system_info() -> &'static str {
-    static INFO: OnceLock<String> = OnceLock::new();
-    INFO.get_or_init(|| {
+    SYSTEM_INFO.get().map_or("", String::as_str)
+}
+
+fn init_system_info() {
+    SYSTEM_INFO.get_or_init(|| {
         whisper_rs::print_system_info()
             .trim()
             .chars()
             .filter(|c| !c.is_control())
             .take(512)
             .collect()
-    })
+    });
 }
 
 /// Python's default: min(8, cores).
@@ -88,6 +96,9 @@ struct LoadParams {
     device: Option<String>,
     #[serde(default)]
     vad_model_path: Option<String>,
+    /// Benchmarks only: None = the device's default (`engine::flash_attention`).
+    #[serde(default)]
+    flash_attn: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,16 +156,9 @@ fn checked_path(path: &str, extension: &str, what: &str) -> Result<PathBuf, Meth
 }
 
 fn load_options(p: LoadParams) -> Result<LoadOptions, MethodError> {
-    match p.device.as_deref().unwrap_or("cpu") {
-        "cpu" | "auto" => {}
-        "cuda" | "gpu" | "vulkan" => {
-            return Err(MethodError::new(
-                ErrorCode::Unavailable,
-                "this build runs Whisper on the CPU only",
-            ));
-        }
-        _ => return Err(MethodError::bad_request("`device` is cpu, auto, cuda or gpu")),
-    }
+    // No device = the CPU (what every T06 client meant); `auto` = the GPU when this build sees one.
+    let want = gpu::Want::parse(p.device.as_deref().unwrap_or("cpu"))
+        .ok_or_else(|| MethodError::bad_request("`device` is cpu, auto or gpu (cuda, vulkan)"))?;
     let threads = match p.threads {
         None | Some(0) => default_threads(),
         Some(n) if n <= MAX_THREADS => n,
@@ -168,6 +172,8 @@ fn load_options(p: LoadParams) -> Result<LoadOptions, MethodError> {
         model_path: checked_path(&p.model_path, "bin", "model_path")?,
         threads,
         vad_model_path,
+        want,
+        flash_attn: p.flash_attn,
     })
 }
 
@@ -204,6 +210,10 @@ enum Job {
         options: LoadOptions,
         responder: Responder,
     },
+    /// `whisper.devices`: enumerating GPUs talks to the driver, so it runs here, never on the reader thread.
+    Devices {
+        responder: Responder,
+    },
     Transcribe {
         id: u64,
         request: Request,
@@ -222,6 +232,11 @@ struct Running {
 struct Info {
     state: &'static str,
     model: String,
+    /// "cpu" or "gpu" once a model is loaded (or loading), "" before.
+    device: &'static str,
+    /// The GPU's description when `device` is "gpu".
+    gpu: String,
+    flash_attn: bool,
     threads: usize,
     vad: bool,
     multilingual: bool,
@@ -264,7 +279,10 @@ fn status_json(inner: &Inner) -> Value {
     json!({
         "state": info.state,
         "model": info.model,
-        "device": "cpu",
+        "device": info.device,
+        "gpu": info.gpu,
+        "flash_attn": info.flash_attn,
+        "gpus": gpu::summary(),
         "threads": info.threads,
         "vad": info.vad,
         "multilingual": info.multilingual,
@@ -336,11 +354,12 @@ fn enqueue(outbox: &Outbox, job: Job) {
     for responder in dropped {
         responder.err(MethodError::new(ErrorCode::Busy, "superseded by a newer transcription"));
     }
-    if let Some(Job::Transcribe { responder, .. } | Job::Load { responder, .. }) = refused {
+    if let Some(Job::Transcribe { responder, .. } | Job::Load { responder, .. } | Job::Devices { responder }) = refused
+    {
         responder.err(MethodError::new(ErrorCode::Busy, "too many Whisper jobs are waiting"));
     }
     for job in unserved {
-        let (Job::Transcribe { responder, .. } | Job::Load { responder, .. }) = job;
+        let (Job::Transcribe { responder, .. } | Job::Load { responder, .. } | Job::Devices { responder }) = job;
         responder.err(MethodError::internal("the Whisper thread could not start"));
     }
 }
@@ -348,6 +367,9 @@ fn enqueue(outbox: &Outbox, job: Job) {
 fn run() {
     let w = worker();
     let mut model: Option<Model> = None;
+    if gpu::runtime_present() {
+        let _ = std::panic::catch_unwind(init_system_info);
+    }
     loop {
         let job = {
             let mut inner = lock(&w.inner);
@@ -367,6 +389,19 @@ fn run() {
         };
         match job {
             Job::Load { options, responder } => load(&mut model, options, responder),
+            Job::Devices { responder } => {
+                let runtime = gpu::runtime_present();
+                let devices = if runtime {
+                    std::panic::catch_unwind(gpu::devices).unwrap_or(&[])
+                } else {
+                    &[]
+                };
+                responder.ok(json!({
+                    "backends": gpu::BACKENDS,
+                    "runtime": runtime,
+                    "devices": devices.iter().map(gpu::Device::to_json).collect::<Vec<_>>(),
+                }));
+            }
             Job::Transcribe { request, responder, .. } => {
                 let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| transcribe(model.as_mut(), &request)));
                 let aborted = lock(&w.inner).running.take().and_then(|r| r.aborted);
@@ -395,24 +430,43 @@ fn load(model: &mut Option<Model>, options: LoadOptions, responder: Responder) {
             "this CPU lacks the instructions the Whisper build needs (AVX2, FMA, F16C)",
         ));
     }
+    if !gpu::runtime_present() {
+        return responder.err(MethodError::new(ErrorCode::Unavailable, gpu::NO_RUNTIME));
+    }
+    let devices = std::panic::catch_unwind(gpu::devices).unwrap_or(&[]);
+    let on_gpu = match gpu::resolve(options.want, devices.len()) {
+        Ok(on_gpu) => on_gpu,
+        Err(message) => return responder.err(MethodError::new(ErrorCode::Unavailable, message)),
+    };
+    let device = if on_gpu { "gpu" } else { "cpu" };
+    let gpu_index = on_gpu.then(|| gpu::preferred(devices));
+    let gpu_name = gpu_index.map(|i| devices[i].description.clone()).unwrap_or_default();
     let name = model_name(&options.model_path);
     *model = None; // free the old model before loading the next one
     set_info(Info {
         state: "loading",
         model: name.clone(),
+        device,
+        gpu: gpu_name.clone(),
         threads: options.threads,
         vad: options.vad_model_path.is_some(),
         ..Info::default()
     });
-    log::info!("loading the Whisper model {name} ({} threads)", options.threads);
-    let loaded = std::panic::catch_unwind(AssertUnwindSafe(|| Model::load(options.clone())))
+    log::info!(
+        "loading the Whisper model {name} on the {device} ({} threads)",
+        options.threads
+    );
+    let loaded = std::panic::catch_unwind(AssertUnwindSafe(|| Model::load(options.clone(), gpu_index)))
         .unwrap_or_else(|_| Err("loading the model panicked".to_owned()));
     match loaded {
         Ok(m) => {
-            log::info!("Whisper model {name} ready in {} ms", m.load_ms);
+            log::info!("Whisper model {name} ready on the {device} in {} ms", m.load_ms);
             set_info(Info {
                 state: "ready",
                 model: name,
+                device,
+                gpu: gpu_name,
+                flash_attn: m.flash_attn,
                 threads: m.options.threads,
                 vad: m.has_vad(),
                 multilingual: m.multilingual,
@@ -428,6 +482,8 @@ fn load(model: &mut Option<Model>, options: LoadOptions, responder: Responder) {
             set_info(Info {
                 state: "failed",
                 model: name,
+                device,
+                gpu: gpu_name,
                 threads: options.threads,
                 error: message.clone(),
                 ..Info::default()
@@ -558,7 +614,8 @@ fn cancel(id: Option<u64>) -> usize {
 }
 
 pub fn register(registry: &mut Registry) {
-    if cpu_supported() {
+    // A GPU build without its GPU runtime (no Vulkan loader: no GPU driver) cannot touch ggml at all.
+    if cpu_supported() && gpu::runtime_present() {
         registry.feature("whisper");
     }
     registry.deferred("whisper.load", |ctx, params, responder| {
@@ -573,6 +630,12 @@ pub fn register(registry: &mut Registry) {
                 let id = responder.id();
                 enqueue(ctx.outbox(), Job::Transcribe { id, request, responder });
             }
+            Err(e) => responder.err(e),
+        }
+    });
+    registry.deferred("whisper.devices", |ctx, params, responder| {
+        match parse_params::<NoParams>(params) {
+            Ok(_) => enqueue(ctx.outbox(), Job::Devices { responder }),
             Err(e) => responder.err(e),
         }
     });

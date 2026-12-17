@@ -4,7 +4,7 @@
 //! options, when a VAD model is loaded), the language rule of [`super::lang`] (restricted detection computes the
 //! language probabilities once with `whisper_lang_auto_detect`), then `whisper_full` with
 //! `condition_on_previous_text=False` (`no_context`), no timestamp tokens, greedy on the CPU and for previews, beam 5
-//! otherwise.
+//! on the GPU (Python's `beam_size`: 5 on CUDA, 1 on the CPU).
 
 use std::ffi::c_void;
 use std::os::raw::c_int;
@@ -17,8 +17,9 @@ use whisper_rs::{
     WhisperVadContextParams, WhisperVadParams,
 };
 
+use super::gpu::Want;
 use super::lang::{self, Choice};
-use super::speech::SpeechMap;
+use super::speech::{self, SpeechMap};
 
 pub const RATE: usize = 16_000;
 /// The longest clip, like Python's `MAX_SECONDS` ("The dictation is too long.").
@@ -38,6 +39,17 @@ pub struct LoadOptions {
     pub model_path: PathBuf,
     pub threads: usize,
     pub vad_model_path: Option<PathBuf>,
+    /// The `device` asked for; the `whisper` thread resolves it against the GPUs this build sees (`gpu::resolve`).
+    pub want: Want,
+    /// None: whisper.cpp's flash attention on the GPU, off on the CPU (see [`flash_attention`]).
+    pub flash_attn: Option<bool>,
+}
+
+/// Flash attention unless asked otherwise: off on the CPU, where it halves the speed of this build (small, 10 s clip,
+/// 8 threads: 3.3 s with it, 1.7 s without; handoff T06); on for the GPU, where it is whisper.cpp's default and
+/// faster (large-v3-turbo on Vulkan: see docs/benchmarks/).
+pub fn flash_attention(gpu: bool, asked: Option<bool>) -> bool {
+    asked.unwrap_or(gpu)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +99,9 @@ pub struct Model {
     state: WhisperState,
     vad: Option<WhisperVadContext>,
     pub options: LoadOptions,
+    /// The model runs on the GPU (whisper.cpp's first GPU device), not the CPU.
+    pub gpu: bool,
+    pub flash_attn: bool,
     pub multilingual: bool,
     pub load_ms: u64,
 }
@@ -95,6 +110,7 @@ impl std::fmt::Debug for Model {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Model")
             .field("options", &self.options)
+            .field("gpu", &self.gpu)
             .field("multilingual", &self.multilingual)
             .finish_non_exhaustive()
     }
@@ -109,15 +125,18 @@ fn elapsed_ms(since: Instant) -> u64 {
 }
 
 impl Model {
-    /// Loads the GGML model (and the VAD model), then decodes half a second of silence so the first dictation does
-    /// not pay for the compute buffers.
-    pub fn load(options: LoadOptions) -> Result<Self, String> {
+    /// Loads the GGML model (and the VAD model) on GPU device `gpu` (whisper.cpp's `gpu_device`), or on the CPU when
+    /// None, then decodes half a second of silence so the first dictation does not pay for the compute buffers (or
+    /// the GPU's shader pipelines).
+    pub fn load(options: LoadOptions, gpu: Option<usize>) -> Result<Self, String> {
         let started = Instant::now();
         whisper_rs::install_logging_hooks();
+        let flash_attn = flash_attention(gpu.is_some(), options.flash_attn);
         let mut params = WhisperContextParameters::default();
-        // CPU only in this build (GPU: T09). Flash attention (whisper.cpp's own default) halves the speed of this
-        // CPU build: small, 10 s clip, 8 threads: 3.3 s with it, 1.7 s without (handoff T06).
-        params.use_gpu(false).flash_attn(false);
+        params
+            .use_gpu(gpu.is_some())
+            .gpu_device(c_int::try_from(gpu.unwrap_or(0)).unwrap_or(0))
+            .flash_attn(flash_attn);
         let ctx = WhisperContext::new_with_params(&options.model_path, params)
             .map_err(|e| format!("cannot load the Whisper model ({e:?})"))?;
         let state = ctx
@@ -129,7 +148,7 @@ impl Model {
                 let path = path.to_str().ok_or("the VAD model path is not valid Unicode")?;
                 let mut vad_params = WhisperVadContextParams::new();
                 vad_params.set_n_threads(c_threads(options.threads.min(4)));
-                vad_params.set_use_gpu(false);
+                vad_params.set_use_gpu(false); // a tiny model: the GPU would only add transfers
                 Some(
                     WhisperVadContext::new(path, vad_params)
                         .map_err(|e| format!("cannot load the VAD model ({e:?})"))?,
@@ -142,12 +161,25 @@ impl Model {
             state,
             vad,
             options,
+            gpu: gpu.is_some(),
+            flash_attn,
             multilingual,
             load_ms: 0,
         };
-        model
-            .decode(&vec![0.0; RATE / 2], Some("en"), 1)
-            .map_err(|e| format!("the Whisper model failed its warm-up ({e:?})"))?;
+        let silence = vec![0.0; RATE / 2];
+        model.decode(&silence, Some("en"), 1).map_err(warm_up_failed)?;
+        if model.gpu {
+            // The GPU compiles a pipeline for every new shape on first use (seconds): run the shapes a dictation
+            // uses — language detection and the beam search — now, not in the first dictation.
+            let threads = model.options.threads;
+            if model.multilingual {
+                model.state.pcm_to_mel(&silence, threads).map_err(warm_up_failed)?;
+                model.state.lang_detect(0, threads).map_err(warm_up_failed)?;
+            }
+            model
+                .decode(&silence, Some("en"), beam_for(true))
+                .map_err(warm_up_failed)?;
+        }
         model.load_ms = elapsed_ms(started);
         Ok(model)
     }
@@ -199,7 +231,7 @@ impl Model {
                     .segments_from_samples(params, samples)
                     .map_err(|e| EngineError::Failed(format!("voice activity detection failed ({e:?})")))?;
                 let spans: Vec<(f32, f32)> = segments.map(|s| (s.start, s.end)).collect();
-                SpeechMap::from_centiseconds(&spans, samples.len())
+                SpeechMap::from_centiseconds(&spans, samples.len(), speech::ONSET_LEAD)
             }
         };
         timings.vad_ms = elapsed_ms(vad_started);
@@ -264,9 +296,9 @@ impl Model {
         Ok(transcript)
     }
 
-    /// Greedy on the CPU, like Python's `beam_size` 1 on CPU (beam 5 is for the GPU build, T09).
+    /// Like Python's `beam_size`: 5 on the GPU, greedy (1) on the CPU.
     fn beam_for_device(&self) -> usize {
-        1
+        beam_for(self.gpu)
     }
 
     fn decode(&mut self, speech: &[f32], language: Option<&str>, beam: usize) -> Result<(), EngineError> {
@@ -354,6 +386,29 @@ impl Model {
     }
 }
 
+fn warm_up_failed(e: impl std::fmt::Debug) -> String {
+    format!("the Whisper model failed its warm-up ({e:?})")
+}
+
+pub fn beam_for(gpu: bool) -> usize {
+    if gpu { 5 } else { 1 }
+}
+
 fn c_threads(threads: usize) -> c_int {
     c_int::try_from(threads.max(1)).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beam_and_flash_attention_follow_the_device() {
+        assert_eq!(beam_for(false), 1);
+        assert_eq!(beam_for(true), 5);
+        assert!(!flash_attention(false, None));
+        assert!(flash_attention(true, None));
+        assert!(flash_attention(false, Some(true)));
+        assert!(!flash_attention(true, Some(false)));
+    }
 }

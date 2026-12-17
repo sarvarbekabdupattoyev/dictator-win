@@ -60,7 +60,9 @@ def native(helper, tmp_path):
             os.link(MODELS / m.file, root / m.file)
         except OSError:
             shutil.copyfile(MODELS / m.file, root / m.file)
-    return NativeWhisper(lambda: helper, cache, lambda: ("tiny", "auto"), tmp_dir=lambda: tmp_path)
+    nw = NativeWhisper(lambda: helper, cache, lambda: ("tiny", "auto"), tmp_dir=lambda: tmp_path)
+    assert isinstance(nw.devices(), list)               # the helper's GPUs, as the app's prepare() asks them
+    return nw
 
 
 def test_the_fixture_is_transcribed_by_the_helper(helper, native):

@@ -103,7 +103,7 @@ after use).
 | `sys` | `ping`, `clock`, `shutdown`, `features` | `hello`, `log` (warnings worth journaling) |
 | `hook` | `start`, `stop`, `reinstall`, `set_policy` (binding, cancel, cancel_active, passthrough), `modifiers`, `drop_stale_modifiers` (settle_ns), `status` | `hook.input` (`kind`: flags, key, mouse, tapDisabled, foreground — same fields as `RawInput`), `hook.stopped` |
 | `audio` | `devices`, `start` (device, avoid_bluetooth), `stop`, `status`, `reset`, `clip_begin` (id, from_time), `clip_finish` (id, released_at, through, deadline), `clip_expire` (now), `clip_cancel`, `clip_release`, `clip_save` (id, path, last_samples → WAV) | `audio.level` (~20 Hz), `audio.clip`, `audio.device_lost` |
-| `whisper` | `load` (model_path, device, threads, vad_model_path), `status`, `transcribe` (clip id + last_samples, or WAV path; languages, preview), `cancel` (id) | `whisper.status` |
+| `whisper` | `load` (model_path, device cpu\|auto\|gpu, threads, vad_model_path, flash_attn), `status`, `devices`, `transcribe` (clip id + last_samples, or WAV path; languages, preview), `cancel` (id) | `whisper.status` |
 | `input` | `chord` (chord, `source` voice\|agent), `text` (text, `source`; batched like `uia.text_batches` / `paste_rules.typing_chunks`), `modifiers` (held, risky), `wait_modifiers` (limit_ms, poll_ms) | — |
 | `clipboard` | `sequence`, `capture` (→ `handle`, `concealed`, `slow`), `write` (text, transient), `restore` (handle), `release` (handle), `text` | — |
 | `window` | `target` (hwnd, pid, exe, elevated, class, title), `reactivate` (hwnd), `input_revision`, `locked` | — |
@@ -177,33 +177,66 @@ for a live preview). Python: `dictation.audio_native.AudioBackend` gives service
 with the surfaces of `Microphone` and `ClipRecorder`; every `open` asks `helper.use("audio")` and falls back to PortAudio
 on any error; a clip belongs to the implementation that began it.
 
-Whisper (T06): whisper.cpp 1.8.3 through `whisper-rs` 0.16 (cargo feature `whisper`, on by default), CPU only in
-this build (GPU: T09). One `whisper` thread owns the model; `whisper.load` answers once the model (and the optional
+Whisper (T06): whisper.cpp 1.8.3 through `whisper-rs` 0.16 (cargo feature `whisper`, on by default; GPU builds:
+T09, below). One `whisper` thread owns the model; `whisper.load` answers once the model (and the optional
 Silero VAD model) is loaded and warmed up, and is a no-op for the options already loaded; `whisper.status` events
 say `loading`, `ready` or `failed`. `whisper.transcribe` follows `whisper_engine.py`: speech only through the VAD
-with faster-whisper's `vad_filter` options (threshold 0.5, min silence 2 s, pad 400 ms; segment times are mapped
-back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
+with faster-whisper's `vad_filter` options (threshold 0.5, min silence 2 s, pad 400 ms; each speech chunk starts
+800 ms earlier still, because whisper.cpp's Silero port rises 0.6-0.9 s later than faster-whisper's at a speech onset
+and cut first words off (T09); segment times are mapped back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
 once, the best of the candidates wins, ties in the given order), `no_context` (=
-`condition_on_previous_text=False`), no timestamp tokens, greedy on the CPU and for previews. The answer has `text`,
+`condition_on_previous_text=False`), no timestamp tokens, greedy on the CPU and for previews, beam 5 on the GPU (as
+faster-whisper: beam 5 on CUDA, 1 on the CPU). The answer has `text`,
 `language`, `confidence` (exp of the mean token log-probability), `segments` (start_ms, end_ms, text, no_speech),
 `candidates` (their probabilities), `beam` and `timings`. Audio: a clip of the `audio` namespace by id (kept or
 still recording, `last_samples` for a preview) or a 16 kHz mono/stereo 16-bit or float WAV at an absolute local
 path, a regular file (UNC and device paths are refused; at most 15 minutes, else `bad_request` "The dictation is too
 long."). Jobs run one at a time; a preview still waiting is dropped when a newer transcription arrives, and a final
 one aborts a running preview (both answer `busy` "superseded by a newer transcription"); `whisper.cancel` answers
-the cancelled ones `busy` "cancelled"; at most 8 jobs (loads included) wait. Flash attention is off: in this CPU
-build it halves the speed. The build targets the portable x86-64 baseline (`GGML_NATIVE=OFF`: AVX2, FMA, F16C, BMI2;
+the cancelled ones `busy` "cancelled"; at most 8 jobs (loads included) wait. Flash attention is off on the CPU (it
+halves the speed there) and on on the GPU (large-v3-turbo on Vulkan: 0.24 s instead of 0.44 s for a 3 s clip);
+`flash_attn` in `whisper.load` overrides it, for benchmarks. The build targets the portable x86-64 baseline (`GGML_NATIVE=OFF`: AVX2, FMA, F16C, BMI2;
 `native/.cargo/config.toml`); on an older CPU the helper offers no `whisper` feature. whisper.cpp's own log lines
 are demoted (info → debug) and its debug lines dropped. Python: `dictation.whisper_native` — engine kind `native`
-(chosen explicitly; `automatic` is unchanged until T09), `NativeWhisper` (model from `dictation.ggml_models`: GGML
+(chosen, or picked by `automatic`: see "Whisper engine choice"), `NativeWhisper` (model from `dictation.ggml_models`: GGML
 files from the official whisper.cpp repository with pinned SHA-256, downloaded in the background next to the
 faster-whisper models, loaded lazily and again after a helper restart), the dictation recognizer and
 `NativeTranscriber`, both falling back to faster-whisper per transcription on `unavailable`, `not_running`,
-`timeout` (after `whisper.cancel`), `internal` or `bad_request`, and whenever the helper is not ready, the device
-setting is a GPU, or the model is missing or failed to load (not tried again until the helper or the settings
-change); never on `busy`. While dictation runs with `native` chosen, faster-whisper is started as soon as it may be
+`timeout` (after `whisper.cancel`), `internal` or `bad_request`, and whenever the helper is not ready, its GPUs are
+not known yet, the GPU is asked for and the helper has none, or the model is missing or failed to load (not tried
+again until the helper or the settings change); never on `busy`. While dictation runs with `native` chosen, faster-whisper is started as soon as it may be
 needed. Python sends the samples as a float WAV (DICTATOR_HOME\tmp, deleted after the call; leftovers older than 10
 minutes are swept on first use).
+
+Whisper on the GPU (T09): cargo feature `gpu-vulkan` (whisper.cpp's Vulkan backend: any recent NVIDIA, AMD or Intel
+driver) or `gpu-cuda` (NVIDIA only; needs the CUDA toolkit and MSVC to build and its runtime DLLs beside the exe:
+built by nobody yet). A GPU build keeps the CPU backend. `whisper.devices` (answered on the `whisper` thread, because
+looking at the GPUs starts the driver: never on the reader thread; whisper.cpp's `system_info` for the same reason)
+lists the GPU backends built in, whether their runtime is there, and the GPU devices (`name`, `backend`,
+`description`, `memory_mb`, `integrated`). `whisper.load` `device`: `cpu`; `auto` = the GPU when there is one, else
+the CPU; `gpu` (also `cuda`, `vulkan`) = a GPU or `unavailable` "no GPU this Whisper build can use". The first
+discrete GPU wins over an integrated one (whisper.cpp's `gpu_device`). On the GPU the warm-up also runs language
+detection and a beam-5 decode, so the first dictation does not wait for Vulkan to compile its pipelines (2.3 s
+before, 0.24 s after); `whisper.status` reports `device` (cpu/gpu), `gpu` (its name), `flash_attn` and `gpus`. A
+Vulkan build imports `vulkan-1.dll`, which comes with the GPU driver, not with Windows: MSVC builds delay-load it
+(`build.rs`) and the helper keeps its `whisper` feature off without it (`gpu::runtime_present`), because any use of
+ggml — even on the CPU — would start the Vulkan backend. The local GNU build cannot delay-load: it needs the DLL to
+start. Python: `NativeWhisper` asks `whisper.devices` once per helper process (off the events thread); the dictation
+setting `whisper_device` `cpu` sends `cpu`, `cuda` sends `gpu` and `auto` sends `gpu` when the helper has a GPU, else
+`cpu`; `whisper_model` `auto` is large-v3-turbo on the GPU and small on the CPU, like faster-whisper.
+
+Whisper engine choice (T09): `automatic` prefers `native` only where a stored measurement says so, never by guess
+(`dictation.engine_bench`). A measurement is `scripts/bench_whisper.py` run on this PC: the same nine clips (Uzbek,
+Russian, English; 5, 15, 60 s; FLEURS, CC BY 4.0, committed in `tests/dictation/fixtures/whisper-bench`) through
+both engines with the app's own settings (`whisper_model`/`whisper_device` pairs), cold start and warm, scored by
+word error rate against the reference (Uzbek transcripts transliterated to Latin first: Whisper writes Uzbek in
+Cyrillic). Rule: native is preferred when its WER is not worse than faster-whisper's by more than 2 points in
+**every** language and its warm total is smaller. The measurement is stored in `state/dictation-engine-benchmark.json`
+keyed by the settings pair, a machine id (a hash of the CPU and display adapter names) and the app version, read
+when the dictation service is made and when it starts (`reload_benchmark()` for a Settings action); no measurement,
+or one for other settings, another machine or another version, leaves `automatic` on faster-whisper. Even when
+preferred, native runs only when it can (`NativeWhisper.usable`), else faster-whisper, and its recognizer still falls
+back per transcription. Results on the development PC: `docs/benchmarks/`.
 
 UI Automation, read side (T07): one `uia` thread (COM MTA, per-monitor DPI aware so rectangles are physical pixels like
 the Qt app's) owns the UI Automation client (connection timeout 2 s, transaction 5 s) and the table of snapshot refs (the
@@ -249,7 +282,8 @@ whenever it can be used. Features per capability: `hook` → `hook`, `audio` →
 The Python implementations stay as the fallback; nothing is deleted in this project.
 
 Whisper: new engine kind `native` in `engine_plan.py`. faster-whisper stays. `automatic` picks the engine the
-benchmark (task T09) shows faster at equal quality on this device; the result is stored, not guessed.
+benchmark (task T09) shows faster at equal quality on this device; the result is stored, not guessed ("Whisper engine
+choice" above).
 
 ## Python side (`dictator.native`)
 
@@ -302,6 +336,15 @@ ends however it ends. Each pipe thread closes its own pipe. Stop is `sys.shutdow
   and `CMAKE_PROJECT_INCLUDE=<repo>/native/mingw/whisper-mingw.cmake` (gives ggml's static libraries back the `lib`
   prefix rustc looks for on the GNU target). The GNU exe then needs WinLibs' `libstdc++-6.dll`,
   `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` on PATH; releases are MSVC with a static CRT.
+- GPU build (T09): `cargo build --release --features gpu-vulkan` with `VULKAN_SDK` set (headers, `vulkan-1` import
+  library, `glslc`). CI's `native-gpu` job uses the LunarG SDK 1.4.335.0 (`jakoch/install-vulkan-sdk-action`, pinned
+  by commit): newer SPIR-V tools (1.4.363) refuse whisper.cpp 1.8.3's `set_rows_*_rte` shaders ("RoundingModeRTE ...
+  specified multiple times"). Locally (GNU, no admin) the SDK is assembled from MSYS2's mingw64 packages
+  (vulkan-headers and vulkan-loader 1.4.363, shaderc 2025.5, glslang 16.1, spirv-tools 1.4.335; signatures checked)
+  and `native/mingw/whisper-mingw.cmake` also gives `ggml-vulkan` its `lib` prefix. The exe grows from ~6 MB to ~45 MB
+  (the compiled shaders). Which helper ships (the CPU build, the Vulkan build, or both with a choice at start) is
+  T10's decision; the Vulkan build is a superset that falls back to the CPU and turns Whisper off without a Vulkan
+  driver.
 
 ## Tests
 

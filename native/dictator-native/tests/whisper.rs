@@ -3,7 +3,8 @@
 //! The contract tests need no model. The real ones load `ggml-tiny.bin` and the Silero VAD model from the official
 //! Hugging Face repositories (downloaded once into `DICTATOR_WHISPER_TEST_MODELS`, default `target/tmp/whisper-models`,
 //! checked against pinned SHA-256 values) and transcribe `tests/native/fixtures/speech-en.wav` (Windows SAPI,
-//! "The quick brown fox jumps over the lazy dog."). Offline, they print "skipped" and pass.
+//! "The quick brown fox jumps over the lazy dog."). Offline, they print "skipped" and pass. A GPU build
+//! (`--features gpu-vulkan`) also runs the fixture on the GPU when the PC has one (T09).
 #![cfg(feature = "whisper")]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -213,7 +214,13 @@ fn the_whisper_methods_are_registered() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for method in ["whisper.load", "whisper.status", "whisper.transcribe", "whisper.cancel"] {
+    for method in [
+        "whisper.load",
+        "whisper.status",
+        "whisper.devices",
+        "whisper.transcribe",
+        "whisper.cancel",
+    ] {
         assert!(methods.contains(&method), "{method} missing: {methods:?}");
     }
     let status = helper.ok("whisper.status", &json!({}));
@@ -261,14 +268,67 @@ fn bad_params_are_refused() {
         let (code, _) = helper.error(method, &params);
         assert_eq!(code, "bad_request", "{method} {params}");
     }
+    // The GPU asked for: refused without one (a CPU build has none); with one, the missing model is the problem.
+    let gpus = helper.ok("whisper.devices", &json!({}))["devices"]
+        .as_array()
+        .unwrap()
+        .len();
     let (code, message) = helper.error(
         "whisper.load",
         &json!({"model_path": "C:\\m\\ggml-tiny.bin", "device": "cuda"}),
     );
-    assert_eq!(
-        (code.as_str(), message.as_str()),
-        ("unavailable", "this build runs Whisper on the CPU only")
+    assert_eq!(code, "unavailable");
+    if gpus == 0 {
+        assert_eq!(message, "no GPU this Whisper build can use");
+    }
+}
+
+#[test]
+fn runs_on_the_gpu_when_the_build_and_the_pc_have_one() {
+    let mut helper = Helper::start();
+    let devices = helper.ok("whisper.devices", &json!({}));
+    let backends = devices["backends"].as_array().unwrap();
+    let gpus = devices["devices"].as_array().unwrap();
+    if backends.is_empty() {
+        assert!(gpus.is_empty(), "a CPU build has no GPU: {devices}");
+        return;
+    }
+    if gpus.is_empty() {
+        eprintln!("skipped: this GPU build sees no GPU here");
+        return;
+    }
+    assert!(
+        gpus[0]["description"].as_str().is_some_and(|d| !d.is_empty()),
+        "{devices}"
     );
+    let Some((tiny, vad)) = models() else { return };
+    let loaded = helper.ok(
+        "whisper.load",
+        &json!({"model_path": tiny, "vad_model_path": vad, "threads": 4, "device": "auto"}),
+    );
+    let status = &loaded["status"];
+    assert_eq!(status["device"], "gpu", "{loaded}");
+    assert_eq!(status["flash_attn"], true, "{loaded}");
+    assert!(status["gpu"].as_str().is_some_and(|g| !g.is_empty()), "{loaded}");
+    let wav = FIXTURE.replace('/', "\\");
+    let forced = helper.ok("whisper.transcribe", &json!({"wav": wav, "languages": ["en"]}));
+    assert!(
+        words(forced["text"].as_str().unwrap()).contains("quick brown fox"),
+        "{forced}"
+    );
+    assert_eq!(forced["beam"], 5, "{forced}");
+    let preview = helper.ok(
+        "whisper.transcribe",
+        &json!({"wav": wav, "languages": ["en"], "preview": true}),
+    );
+    assert_eq!(preview["beam"], 1, "{preview}");
+    // The CPU, asked for explicitly, in the same build.
+    let cpu = helper.ok(
+        "whisper.load",
+        &json!({"model_path": tiny, "vad_model_path": vad, "threads": 4, "device": "cpu"}),
+    );
+    assert_eq!(cpu["status"]["device"], "cpu", "{cpu}");
+    assert_eq!(cpu["status"]["flash_attn"], false, "{cpu}");
 }
 
 #[test]
@@ -297,6 +357,7 @@ fn transcribes_the_fixture_with_the_language_rules() {
     assert_eq!(loaded["status"]["state"], "ready");
     assert_eq!(loaded["status"]["model"], "tiny");
     assert_eq!(loaded["status"]["vad"], true);
+    assert_eq!(loaded["status"]["device"], "cpu");
     assert_eq!(load(&mut helper, &tiny, &vad)["already_loaded"], true);
     let states: Vec<Value> = helper
         .events("whisper.status")

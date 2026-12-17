@@ -3,16 +3,21 @@ engine kind `native` and the local `contracts.Transcriber`.
 
 `NativeWhisper` keeps the helper's model in step with the dictation settings: the GGML file for `whisper_model`
 (`ggml_models.py`, downloaded and SHA-256 checked in the background when it is missing), the Silero VAD model, the
-thread count. A new helper process has no model, so the loaded model is forgotten on every `native.state` event and
-loaded again on the next use (no replay in `on_restart`: loading can take longer than the replay's budget).
+thread count and the device. `whisper_device` `cpu` is the CPU; `cuda` is "the GPU" (the helper's GPU build, Vulkan
+or CUDA: whatever it was built with); `auto` is the GPU when the helper reports one (`whisper.devices`, asked once per
+helper process, off the events thread), else the CPU — and `auto` as the model is large-v3-turbo on the GPU, small on
+the CPU, like faster-whisper. A new helper process has no model, so the loaded model (and the device list) is
+forgotten on every `native.state` event and loaded again on the next use (no replay in `on_restart`: loading can take
+longer than the replay's budget).
 
 Audio goes to the helper as a temporary 32-bit float WAV under `DICTATOR_HOME\\tmp` (random name, deleted right
 after the call): the dictation clip arrives here as samples, already read back from the helper's clip store when
 the microphone is native, so this is one small file per transcription (about 640 KB for 10 s).
 
 faster-whisper (`whisper_engine.py`) stays the fallback, per operation, when the helper cannot do the job: not
-switched on or not ready, no `whisper` feature (an older CPU), a GPU device setting (this build is CPU only), the model
-missing, still downloading or failing to load (not tried again until the helper or the settings change), or the call
+switched on or not ready, no `whisper` feature (an older CPU), its devices not known yet, the GPU asked for and the
+helper having none (a CPU build), the model missing, still downloading or failing to load (not tried again until the
+helper or the settings change), or the call
 failing with `unavailable`, `not_running`, `timeout` (the helper's job is cancelled first), `internal` or `bad_request`
 (a request this side built wrongly). `busy` means the helper dropped a preview a newer transcription superseded, or a
 cancelled one: nothing to fall back for. Everything the helper answers is untrusted.
@@ -38,6 +43,8 @@ CAPABILITY = "whisper"
 FALLBACK_CODES = frozenset({"unavailable", "not_running", "timeout", "internal", "unknown_method", "bad_request"})
 STALE_WAV_SECONDS = 600                 # leftovers of a crash: older temporary WAVs are deleted on first use
 LOAD_TIMEOUT = 180.0                    # large-v3-turbo from a slow disk
+DEVICES_TIMEOUT = 30.0                  # the first look at the GPUs starts the Vulkan/CUDA driver
+_MAX_GPUS = 16
 TOO_LONG = "The dictation is too long."
 _MAX_TEXT = 1_000_000
 
@@ -85,20 +92,53 @@ class NativeWhisper:
         self._generation = 0                       # bumped on every helper state change
         self._loaded: tuple | None = None          # what the current helper process has loaded
         self._failed: tuple | None = None          # what it failed to load (not tried again with the same key)
+        self._gpus: list[str] | None = None        # the helper's GPU devices (descriptions); None: not asked yet
+        self.loaded_device = ""                    # "cpu" / "gpu (<name>)" of the loaded model, for the status
         self._swept = False
-        self._fetching: set[str] = set()
+        self._fetching: set[tuple] = set()
         self._fetch_lock = threading.Lock()
         self._subscribed: Any = None
         self._unsubscribe: Callable[[], None] | None = None
 
     # ---------------------------------------------------------------- what to load
     def model(self) -> ggml_models.GgmlModel | None:
-        name = ggml_models.native_model_name(self._settings()[0])
+        name = ggml_models.native_model_name(self._settings()[0], gpu=self.gpu())
         return ggml_models.MODELS.get(name) if name else None
 
-    def _device(self) -> str:
+    def _wanted(self) -> str:
+        """The device setting as the helper understands it: cpu, auto or gpu."""
         device = self._settings()[1]
-        return "cpu" if device in ("auto", "cpu") else device
+        return {"cpu": "cpu", "cuda": "gpu"}.get(device, "auto")
+
+    def gpu(self) -> bool:
+        """The model runs (or will run) on the helper's GPU."""
+        return self._wanted() != "cpu" and bool(self._gpus)
+
+    def _device(self) -> str:
+        return "gpu" if self.gpu() else "cpu"
+
+    def devices(self) -> list[str]:
+        """The helper's GPUs (asked once per helper process; blocks: never on the events thread)."""
+        if self._gpus is not None:
+            return self._gpus
+        helper = self.helper()
+        if helper is None or not helper.use(CAPABILITY):
+            return []
+        generation = self._generation
+        try:
+            reply = helper.call("whisper.devices", {}, DEVICES_TIMEOUT)
+        except NativeError as e:
+            if e.code not in ("unknown_method", "unavailable", "bad_request"):
+                return []                          # try again next time (timeout, restarting)
+            reply = {}                             # an older or GPU-less helper: the CPU only
+        found = reply.get("devices") if isinstance(reply, dict) else None
+        gpus = [_text(d.get("description"))[:128] or "GPU" for d in (found if isinstance(found, list) else [])
+                if isinstance(d, dict)][:_MAX_GPUS]
+        if generation == self._generation:
+            self._gpus = gpus
+            if gpus:
+                self.log(f"dictation native whisper: GPU {gpus[0]}")
+        return gpus
 
     def helper(self) -> Any | None:
         helper = self._helper()
@@ -112,47 +152,64 @@ class NativeWhisper:
     def _on_state(self, status: Any) -> None:
         # Runs on the native-events thread: quick, no waiting. A restarted or stopped helper has no model.
         self._generation += 1
-        self._loaded = self._failed = None
+        self._loaded = self._failed = self._gpus = None
+        self.loaded_device = ""
         try:
             self._on_change()
         except Exception as e:  # noqa: BLE001
             self.log(f"dictation native whisper: state listener failed ({type(e).__name__})")
         if getattr(status, "state", "") == "ready" and self._warm():
-            self.prepare(download=False)
+            self.prepare()
 
     def reason(self) -> str | None:
         """Why the native engine cannot run now (None: it can)."""
         helper = self.helper()
         if helper is None or not helper.use(CAPABILITY):
             return "the native helper is off or not ready"
+        if self._wanted() != "cpu" and self._gpus is None:
+            return "the native engine has not looked for a GPU yet"
+        if self._wanted() == "gpu" and not self._gpus:
+            return "the native helper has no GPU to use"
         model = self.model()
         if model is None:
             return f"no native model for {self._settings()[0]!r}"
-        if self._device() != "cpu":
-            return "the native engine runs on the CPU only"
         if not ggml_models.present(model, self.root) or not ggml_models.present(ggml_models.VAD, self.root):
             return "the native model is not downloaded yet"
         if self._failed is not None and self._failed == self._key(helper, model):
             return "the native model failed to load"
         return None
 
-    def usable(self) -> bool:
+    def pending(self) -> bool:
+        """A `prepare()` is still finding out which GPU (and so which model) the native engine will use: the
+        service waits for it before warming up faster-whisper (no second model in memory for nothing)."""
+        with self._fetch_lock:
+            preparing = bool(self._fetching)
+        return preparing and self._gpus is None and self._wanted() != "cpu"
+
+    def usable(self, resolve: bool = False) -> bool:
+        """The native engine can run now. `resolve`: first ask the helper for its GPUs if that is still unknown
+        (blocks for that one call: never on the events thread or the asyncio loop)."""
+        if resolve and self._gpus is None and self._wanted() != "cpu":
+            self.devices()
         return self.reason() is None
 
     # ---------------------------------------------------------------- model download and load
     def prepare(self, download: bool = True) -> None:
-        """In the background: download what is missing (verified), then load it so the first dictation is warm."""
-        model = self.model()
-        if model is None:
-            return
-        name = model.name
+        """In the background: look for the helper's GPUs (they decide the `auto` model), download what is missing
+        (verified), then load it so the first dictation is warm."""
+        key = (self._generation, self._settings())
         with self._fetch_lock:
-            if name in self._fetching:
+            if key in self._fetching:
                 return
-            self._fetching.add(name)
+            self._fetching.add(key)
 
         def run() -> None:
             try:
+                if self._wanted() != "cpu":
+                    self.devices()
+                model = self.model()
+                if model is None:
+                    return
                 for m in (ggml_models.VAD, model):
                     if not ggml_models.present(m, self.root):
                         if not download:
@@ -162,14 +219,17 @@ class NativeWhisper:
                 helper = self.helper()
                 if helper is not None and helper.use(CAPABILITY):
                     self.ensure_loaded()
-                self._on_change()
             except NativeError as e:
                 self.log(f"dictation native whisper: loading failed ({e.code})")
             except Exception as e:  # noqa: BLE001 - a failed download leaves faster-whisper in charge
                 self.log(f"dictation native whisper: download failed ({type(e).__name__}: {e})")
             finally:
                 with self._fetch_lock:
-                    self._fetching.discard(name)
+                    self._fetching.discard(key)
+                try:
+                    self._on_change()              # after `pending()` turned false: the plan may start faster-whisper
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"dictation native whisper: state listener failed ({type(e).__name__})")
         threading.Thread(target=run, name="dictation-native-whisper", daemon=True).start()
 
     def _params(self, model: ggml_models.GgmlModel) -> dict[str, Any]:
@@ -187,6 +247,8 @@ class NativeWhisper:
 
     def ensure_loaded(self) -> None:
         helper = self.helper()
+        if self._wanted() != "cpu":
+            self.devices()
         model = self.model()
         if helper is None or model is None or not ggml_models.present(model, self.root):
             raise NativeError("unavailable", "the native model is not available")
@@ -197,13 +259,17 @@ class NativeWhisper:
             if self._failed == key:
                 raise NativeError("unavailable", "the native model failed to load")
             try:
-                helper.call("whisper.load", self._params(model), LOAD_TIMEOUT)
+                reply = helper.call("whisper.load", self._params(model), LOAD_TIMEOUT)
             except NativeError as e:
                 if e.code in ("unavailable", "bad_request"):
                     self._failed = key             # same helper, same files: it would fail again
                 raise
             self._loaded = key                     # a state change during the load bumped the generation: reload
-            self.log(f"dictation native whisper: {model.name} loaded")
+            status = reply.get("status") if isinstance(reply, dict) else None
+            status = status if isinstance(status, dict) else {}
+            gpu = _text(status.get("gpu"))[:128]
+            self.loaded_device = f"gpu ({gpu})" if status.get("device") == "gpu" else "cpu"
+            self.log(f"dictation native whisper: {model.name} loaded on the {self.loaded_device}")
 
     # ---------------------------------------------------------------- transcription
     def transcribe(self, samples: np.ndarray, languages: list[str] | None, *, preview: bool = False) -> dict:

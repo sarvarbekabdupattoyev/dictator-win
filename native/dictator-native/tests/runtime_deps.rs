@@ -15,6 +15,13 @@ fn the_exe_needs_no_c_runtime_dll_where_it_ships() {
         // Local dev builds use the GNU toolchain, whose C runtime is the system msvcrt.dll.
         assert!(dlls.iter().any(|d| d.eq_ignore_ascii_case("msvcrt.dll")), "{dlls:?}");
     }
+    if cfg!(target_env = "msvc") && cfg!(feature = "gpu-vulkan") {
+        // The GPU driver's Vulkan loader is delay-loaded (build.rs): the exe must start without it.
+        assert!(
+            !dlls.iter().any(|d| d.eq_ignore_ascii_case("vulkan-1.dll")),
+            "vulkan-1.dll is a load-time import: {dlls:?}"
+        );
+    }
     if cfg!(target_env = "msvc") {
         let runtime: Vec<&String> = dlls.iter().filter(|d| is_c_runtime(d)).collect();
         assert!(
