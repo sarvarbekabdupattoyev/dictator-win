@@ -1,6 +1,34 @@
 # Changelog
 
-## 0.7.0 — 2026-12-17
+## 0.8.0 — 2026-12-17
+
+0.7.0 was tagged but never published; this release carries it.
+
+- **Esc twice stops the agent; your own input pauses it** (`winctl/interrupt.py`). While a desktop-control or
+  `run_powershell` call runs (and for 20 s after), a low-level keyboard hook and a mouse poll watch for the user.
+  Keys marked with the agent's or dictation's `dwExtraInfo` never count. Esc twice within a second cancels the runs
+  that used the PC (`TurnService.cancel_session`), kills a running PowerShell script and refuses further PC calls of
+  those runs. Any other key, a mouse button or 24 px of travel pauses them until the next run (switch
+  `pauseOnInput`, on by default): their next call is refused with a message telling the model to stop and report,
+  and typing in progress stops before its next batch of keys. Input while an approval is on screen answers it and
+  is not a takeover. A toast says what happened. `ToolContext.run_started` tells one run from the next.
+- **Password fields blacked out of screenshots.** Python and the native helper look up the window's UIA
+  `IsPassword` fields before and after the pixels are taken and paint them black (3 px pad) before the PNG is
+  encoded; when UI Automation can't answer there is no picture, and a window that moves during the shot is refused.
+  The result carries `masked`.
+- **Instant commands without the model** (`winctl/instant.py`). A whole message in Uzbek, English or Russian such as
+  "scroll down", "keyingi tab", "открой блокнот" or "press ctrl+s" runs through `DesktopControl` on the window behind
+  Dictator's own, in milliseconds. Only the user's own words count: the app's chat and the owner's bot chat pass
+  `message(instant=True)`; automations, side chats and the API (unless asked) go to the model. Allow / Ask / Never,
+  app approvals and every refusal apply; off with Windows control off, the operate rule on Never, Lockdown on, or
+  the `instantCommands` switch off. An "open X" that names no app falls back to the model. New key names `plus`,
+  `equals` and `minus` (Python and the helper).
+- Settings → Windows → **While the agent works** holds the two switches.
+
+The three ideas come from Freefall (github.com/walidboulanouar/freefall, MIT): its kill switch, its macOS secure-field
+masking and its instant command grammar. No code was copied.
+
+## 0.7.0 — 2026-12-17 (not published on its own; shipped in 0.8.0)
 
 - **Native helper (`dictator-native.exe`)**, off by default. A small Rust program next to the app does the
   time-critical work: the shortcut hook, microphone capture, pasting, keys and mouse, UI Automation and Whisper

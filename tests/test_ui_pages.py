@@ -1056,3 +1056,24 @@ def test_native_strings_exist_in_every_language():
     assert {f"native.cap.{c}" for c in NATIVE_CAPABILITIES} <= set(keys)
     for k in keys:
         assert set(i18n.STRINGS[k]) == {"uz", "en", "ru"}, k
+
+
+def test_windows_page_switches_for_while_the_agent_works(harness, bridge, qapp):
+    from dictator.app.i18n import STRINGS
+
+    page = harness.components["ui.winctl"](harness, bridge)
+    page.show()
+    qapp.processEvents()
+    store = harness.components["winctl"].permissions
+    assert page.pause_on_input.isChecked() and page.instant_commands.isChecked()      # both on by default
+    page.pause_on_input.setChecked(False)
+    page.instant_commands.setChecked(False)
+    perms = store.load()
+    assert perms.pause_on_input is False and perms.instant_commands is False
+    page.load()
+    assert not page.pause_on_input.isChecked() and not page.instant_commands.isChecked()
+    for key in [k for k in STRINGS if k.startswith("win.acting.")]:
+        assert all(STRINGS[key].get(lang) for lang in ("uz", "en", "ru")), key
+    page.close()
+    page.deleteLater()
+    qapp.processEvents()
