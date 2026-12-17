@@ -36,6 +36,10 @@ const TREE_LIMIT: usize = 64_000;
 const WAIT_POLLS_MS: [u64; 4] = [50, 100, 100, 250];
 const CHANGED: &str = "that window closed or changed while the action waited (for approval); look again and retry";
 const ELEMENT_GONE: i32 = -2_147_220_991; // UIA_E_ELEMENTNOTAVAILABLE
+/// `uia.SCREENSHOT_BLIND`: no picture when the password fields can't be told.
+const SCREENSHOT_BLIND: &str = "no screenshot: UI Automation could not say where this window's password fields are, \
+                                and a picture is only taken when they can be blacked out. Read the window with \
+                                snapshot instead.";
 
 /// A command failure the way `DesktopError` carries it: a message and whether retrying is safe.
 #[derive(Debug, Clone, PartialEq)]
@@ -1061,18 +1065,57 @@ impl State {
             let win = self.target_windows(parsed, pin)?.remove(0);
             (win.hwnd, win.title)
         };
-        let (width, height, png) = capture::capture_window(hwnd_of(hwnd)).map_err(|e| Fail::failed(&e))?;
+        let window = hwnd_of(hwnd);
+        let (width, height, png, masked) =
+            capture::capture_masked(window, || self.password_rects(window)).map_err(|e| {
+                if e == SCREENSHOT_BLIND {
+                    Fail::new(&e)
+                } else {
+                    Fail::safe(format!("no screenshot: {e}"))
+                }
+            })?;
         let folder = std::path::Path::new(dir);
         std::fs::create_dir_all(folder).map_err(|e| Fail::failed(&e.to_string()))?;
         self.counter += 1;
         let token = self.hasher.hash_one(self.counter) as u16;
         let path = folder.join(format!("window-{}-{token:04x}.png", local_stamp()));
         std::fs::write(&path, &png).map_err(|e| Fail::failed(&e.to_string()))?;
-        Ok(json!({
+        let mut out = json!({
             "path": path.to_string_lossy(), "width": width, "height": height, "bytes": png.len(),
             "title": short(&title, 120),
             "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file.",
-        }))
+        });
+        if masked > 0 {
+            out["masked"] = json!(masked);
+            out["note"] = json!(format!(
+                "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file. {masked} password field(s) \
+                 are blacked out."
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Screen rectangles of every password field in a window (UIA IsPassword); `SCREENSHOT_BLIND` when UI
+    /// Automation can't tell, and then no picture may be taken (`uia.password_rects`).
+    fn password_rects(&self, hwnd: windows::Win32::Foundation::HWND) -> Result<Vec<capture::Rect>, String> {
+        // SAFETY: plain UIA queries; any COM error means "can't tell".
+        let found = unsafe {
+            (|| -> windows::core::Result<Vec<capture::Rect>> {
+                let root = self.auto.ElementFromHandle(hwnd)?;
+                let cond = self
+                    .auto
+                    .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))?;
+                let found = root.FindAll(TreeScope_Descendants, &cond)?;
+                let mut rects = Vec::new();
+                for i in 0..found.Length()? {
+                    // every field must be read: one skipped would be one left visible
+                    let r = found.GetElement(i)?.CurrentBoundingRectangle()?;
+                    rects.push((r.left, r.top, r.right, r.bottom));
+                }
+                Ok(rects)
+            })()
+        };
+        found.map_err(|_| SCREENSHOT_BLIND.to_string())
     }
 
     // ------------------------------------------------------------------ small methods for Python

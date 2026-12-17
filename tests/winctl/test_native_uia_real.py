@@ -279,6 +279,8 @@ def test_screenshot(drivers, title, tmp_path):
     native.screenshot_dir = tmp_path / "native"
     a, b = run(py, "screenshot", "--app", title), run(native, "screenshot", "--app", title)
     assert (a["width"], a["height"], a["title"]) == (b["width"], b["height"], b["title"])
+    assert a["masked"] == b["masked"] == 1         # the Secret field is blacked out by both
+    assert a["note"] == b["note"]
     data = Path(b["path"]).read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) == b["bytes"] and Path(b["path"]).parent == tmp_path / "native"
     ref = run(native, "find", "--app", title, "--name", "Press me", "--first")["matches"][0]["ref"]

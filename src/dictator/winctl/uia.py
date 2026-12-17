@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import ctypes
 import os
 import re
@@ -682,12 +683,20 @@ class UIADriver:
         else:
             win = self._target_windows(parsed)[0]
             hwnd, title = win["hwnd"], win["title"]
-        width, height, png = capture_window(hwnd)
+        with _physical_pixels():         # the picture, the window and UIA's rectangles in the same pixels
+            try:
+                width, height, png, masked = capture_window(hwnd, hide=lambda: password_rects(hwnd))
+            except OSError as e:
+                raise DesktopError(f"no screenshot: {e}", retry="safe") from None
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
         path = self.screenshot_dir / f"window-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.png"
         path.write_bytes(png)
-        return {"path": str(path), "width": width, "height": height, "bytes": len(png), "title": _short(title, 120),
-                "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file."}
+        out = {"path": str(path), "width": width, "height": height, "bytes": len(png), "title": _short(title, 120),
+               "note": "Saved on the PC. In docker mode copy it with mcp__macmcp__get_mac_file."}
+        if masked:
+            out["masked"] = masked
+            out["note"] += f" {masked} password field(s) are blacked out."
+        return out
 
     # --- interaction ---------------------------------------------------
     def _one_ref(self, parsed: Parsed) -> str:
@@ -1130,6 +1139,41 @@ class _PropIds(dict):
 
 
 _P = _PropIds()
+
+
+SCREENSHOT_BLIND = ("no screenshot: UI Automation could not say where this window's password fields are, and a "
+                    "picture is only taken when they can be blacked out. Read the window with snapshot instead.")
+
+
+def password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
+    """Screen rectangles of every password field in a window (UIA IsPassword). Raises DesktopError when UI Automation
+    can't tell: then no picture may be taken."""
+    import uiautomation as auto
+    try:
+        ia = auto.uiautomation._AutomationClient.instance().IUIAutomation
+        found = ia.ElementFromHandle(hwnd).FindAll(4, ia.CreatePropertyCondition(_P["IsPassword"], True))
+        rects = []
+        for i in range(found.Length if found is not None else 0):
+            r = found.GetElement(i).CurrentBoundingRectangle
+            rects.append((int(r.left), int(r.top), int(r.right), int(r.bottom)))
+        return rects
+    except Exception as e:  # noqa: BLE001 - any failure means "can't tell": refuse the picture
+        raise DesktopError(SCREENSHOT_BLIND, retry="no") from e
+
+
+@contextlib.contextmanager
+def _physical_pixels():
+    """This thread per-monitor DPI aware while it lasts, so GetWindowRect, PrintWindow and UIA agree on pixels."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    old = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # PER_MONITOR_AWARE_V2
+    try:
+        yield
+    finally:
+        if old:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old))
 _CACHED_NAMES = ("Name", "ControlType", "AutomationId", "ClassName", "BoundingRectangle", "IsEnabled", "IsOffscreen",
                  "HasKeyboardFocus", "IsKeyboardFocusable", "IsPassword", "ProcessId",
                  "IsInvokePatternAvailable", "IsTogglePatternAvailable", "IsValuePatternAvailable",

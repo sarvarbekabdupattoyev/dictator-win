@@ -1,8 +1,42 @@
-"""Window screenshots without third-party imaging: PrintWindow(PW_RENDERFULLCONTENT) -> BGRA -> PNG (zlib)."""
+"""Window screenshots without third-party imaging: PrintWindow(PW_RENDERFULLCONTENT) -> BGRA -> PNG (zlib).
+
+Password fields are blacked out before the picture is encoded (`capture_window(hwnd, hide=...)`): the picture goes
+to the model, and a password must never reach it. The idea comes from Freefall (MIT), which masks secure fields on
+macOS; on Windows UI Automation's IsPassword marks them.
+"""
 from __future__ import annotations
 
 import struct
 import zlib
+from collections.abc import Callable, Iterable
+
+Rect = tuple[int, int, int, int]        # left, top, right, bottom
+MASK_PAD = 3                            # pixels added around a field: its border, its caret, anti-aliasing
+
+
+def blackout(bgra: bytearray, width: int, height: int, rects: Iterable[Rect]) -> int:
+    """Paint `rects` (window pixels, right/bottom exclusive) opaque black in place. Returns how many touched the
+    picture."""
+    stride = width * 4
+    painted = 0
+    for left, top, right, bottom in rects:
+        left, top = max(0, left), max(0, top)
+        right, bottom = min(width, right), min(height, bottom)
+        if right <= left or bottom <= top:
+            continue
+        black = b"\x00\x00\x00\xff" * (right - left)
+        for y in range(top, bottom):
+            start = y * stride + left * 4
+            bgra[start:start + len(black)] = black
+        painted += 1
+    return painted
+
+
+def window_rects(screen: Iterable[Rect], origin: tuple[int, int], pad: int = MASK_PAD) -> list[Rect]:
+    """Screen rectangles -> the window picture's pixels, each grown by `pad`."""
+    ox, oy = origin
+    return [(left - ox - pad, top - oy - pad, right - ox + pad, bottom - oy + pad)
+            for left, top, right, bottom in screen if right > left and bottom > top]
 
 
 def png_bytes(width: int, height: int, bgra: bytes) -> bytes:
@@ -27,8 +61,28 @@ def png_bytes(width: int, height: int, bgra: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
 
 
-def capture_window(hwnd: int) -> tuple[int, int, bytes]:
-    """(width, height, png). Works for windows behind others; minimized windows must be restored first."""
+def capture_window(hwnd: int, hide: Callable[[], list[Rect]] | None = None) -> tuple[int, int, bytes, int]:
+    """(width, height, png, masked). Works for windows behind others; minimized windows must be restored first.
+
+    `hide()` gives the screen rectangles to black out (password fields); it raises when they can't be told, and then
+    no picture comes back. It is asked before and after the pixels are taken, and both answers are masked, so a field
+    that appears or goes away meanwhile is still covered. The window must not move meanwhile."""
+    import win32gui  # type: ignore[import-not-found]
+
+    before = hide() if hide is not None else []
+    origin = win32gui.GetWindowRect(hwnd)
+    width, height, bgra = window_pixels(hwnd)
+    masked = 0
+    if hide is not None:
+        after = hide()
+        if win32gui.GetWindowRect(hwnd) != origin:
+            raise OSError("the window moved while it was captured; try again")
+        masked = blackout(bgra, width, height, window_rects(set(before) | set(after), origin[:2]))
+    return width, height, png_bytes(width, height, bytes(bgra)), masked
+
+
+def window_pixels(hwnd: int) -> tuple[int, int, bytearray]:
+    """(width, height, top-down BGRA pixels) of the whole window, frame included."""
     import ctypes
     from ctypes import wintypes
 
@@ -64,7 +118,7 @@ def capture_window(hwnd: int) -> tuple[int, int, bytes]:
                                               height, buf, ctypes.byref(info), 0)
         if lines != height:
             raise OSError("GetDIBits failed")
-        return width, height, png_bytes(width, height, buf.raw)
+        return width, height, bytearray(buf.raw)
     finally:
         win32gui.DeleteObject(bmp.GetHandle())
         mem.DeleteDC()
