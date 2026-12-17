@@ -151,6 +151,10 @@ fn sha256_of(path: &Path) -> std::io::Result<String> {
 
 /// The model file, downloaded and checked on first use; `None` when it cannot be had (offline).
 fn model((file, repo, sha): (&str, &str, &str)) -> Option<PathBuf> {
+    // One download at a time: the tests of this file run in parallel, and on a cold machine each of them would
+    // fetch the same file (and lose the rename to the first one, which reads as "offline" and skips the test).
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = std::env::var_os("DICTATOR_WHISPER_TEST_MODELS").map_or_else(
         || Path::new(env!("CARGO_TARGET_TMPDIR")).join("whisper-models"),
         PathBuf::from,
@@ -160,7 +164,7 @@ fn model((file, repo, sha): (&str, &str, &str)) -> Option<PathBuf> {
         return Some(path);
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let part = dir.join(format!("{file}.part"));
+    let part = dir.join(format!("{file}.{}.part", std::process::id())); // another test binary may fetch it too
     let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
     // Windows' own curl (Schannel); --ssl-no-revoke for TLS-inspecting networks whose CRL is unreachable.
     let curl =
@@ -175,7 +179,10 @@ fn model((file, repo, sha): (&str, &str, &str)) -> Option<PathBuf> {
         let _ = std::fs::remove_file(&part);
         return None;
     }
-    std::fs::rename(&part, &path).ok()?;
+    if std::fs::rename(&part, &path).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return path.is_file().then_some(path); // another process put the same checked file there first
+    }
     Some(path)
 }
 

@@ -365,7 +365,10 @@ fn enqueue(outbox: &Outbox, job: Job) {
 fn run() {
     let w = worker();
     let mut model: Option<Model> = None;
-    if gpu::runtime_present() {
+    // Nothing of whisper.cpp runs on a CPU the build doesn't fit: it would stop on an illegal instruction, and
+    // the restart loop would take the hook and paste down with it.
+    let cpu_ok = cpu_supported();
+    if cpu_ok && gpu::runtime_present() {
         let _ = std::panic::catch_unwind(init_system_info);
     }
     loop {
@@ -388,7 +391,7 @@ fn run() {
         match job {
             Job::Load { options, responder } => load(&mut model, options, responder),
             Job::Devices { responder } => {
-                let runtime = gpu::runtime_present();
+                let runtime = cpu_ok && gpu::runtime_present();
                 let devices = if runtime { gpu::devices() } else { &[] };
                 responder.ok(json!({
                     "backends": gpu::BACKENDS,

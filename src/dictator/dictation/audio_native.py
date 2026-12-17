@@ -213,9 +213,12 @@ class AudioBackend:
             payload = self._work.get()
             if payload is None:
                 return
-            event = self.recorder.native.event_of(payload)
-            if event is not None:
-                self.recorder.deliver(event)
+            try:
+                event = self.recorder.native.event_of(payload)
+                if event is not None:
+                    self.recorder.deliver(event)
+            except Exception as e:  # noqa: BLE001 - one unreadable clip file must not end this thread: later clips need it
+                self.log(f"dictation audio: a native clip could not be delivered ({type(e).__name__})")
 
     def close_device(self) -> None:
         self.native_open = False

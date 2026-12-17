@@ -126,6 +126,7 @@ pub fn type_text(text: &str, source: Source) -> Result<(), MethodError> {
     }
     ensure_unlocked()?;
     for batch in keys::text_batches(text, source.style()) {
+        ensure_unlocked()?; // a long text takes seconds: Win+L in the middle stops it
         send_batch(&batch, source.marker())?;
     }
     Ok(())
@@ -163,6 +164,7 @@ pub fn type_text_guarded<E>(
     }
     ensure_unlocked().map_err(Guarded::Input)?;
     for batch in keys::text_batches(text, source.style()) {
+        ensure_unlocked().map_err(Guarded::Input)?;
         guard().map_err(Guarded::Guard)?;
         send_batch(&batch, source.marker()).map_err(Guarded::Input)?;
     }
