@@ -43,7 +43,8 @@ CAPABILITY = "whisper"
 FALLBACK_CODES = frozenset({"unavailable", "not_running", "timeout", "internal", "unknown_method", "bad_request"})
 STALE_WAV_SECONDS = 600                 # leftovers of a crash: older temporary WAVs are deleted on first use
 LOAD_TIMEOUT = 180.0                    # large-v3-turbo from a slow disk
-DEVICES_TIMEOUT = 30.0                  # the first look at the GPUs starts the Vulkan/CUDA driver
+DEVICES_TIMEOUT = 30.0                  # the first look at the GPUs starts the Vulkan/CUDA driver (and may queue
+RESOLVE_TIMEOUT = 3.0                   # behind a model load); a dictation waiting for it falls back sooner
 _MAX_GPUS = 16
 TOO_LONG = "The dictation is too long."
 _MAX_TEXT = 1_000_000
@@ -117,7 +118,7 @@ class NativeWhisper:
     def _device(self) -> str:
         return "gpu" if self.gpu() else "cpu"
 
-    def devices(self) -> list[str]:
+    def devices(self, timeout: float = DEVICES_TIMEOUT) -> list[str]:
         """The helper's GPUs (asked once per helper process; blocks: never on the events thread)."""
         if self._gpus is not None:
             return self._gpus
@@ -126,7 +127,7 @@ class NativeWhisper:
             return []
         generation = self._generation
         try:
-            reply = helper.call("whisper.devices", {}, DEVICES_TIMEOUT)
+            reply = helper.call("whisper.devices", {}, timeout)
         except NativeError as e:
             if e.code not in ("unknown_method", "unavailable", "bad_request"):
                 return []                          # try again next time (timeout, restarting)
@@ -166,10 +167,8 @@ class NativeWhisper:
         helper = self.helper()
         if helper is None or not helper.use(CAPABILITY):
             return "the native helper is off or not ready"
-        if self._wanted() != "cpu" and self._gpus is None:
-            return "the native engine has not looked for a GPU yet"
-        if self._wanted() == "gpu" and not self._gpus:
-            return "the native helper has no GPU to use"
+        if (why := self._device_reason()) is not None:
+            return why
         model = self.model()
         if model is None:
             return f"no native model for {self._settings()[0]!r}"
@@ -188,10 +187,18 @@ class NativeWhisper:
 
     def usable(self, resolve: bool = False) -> bool:
         """The native engine can run now. `resolve`: first ask the helper for its GPUs if that is still unknown
-        (blocks for that one call: never on the events thread or the asyncio loop)."""
+        (blocks for that one call, at most RESOLVE_TIMEOUT: never on the events thread or the asyncio loop)."""
         if resolve and self._gpus is None and self._wanted() != "cpu":
-            self.devices()
+            self.devices(RESOLVE_TIMEOUT)
         return self.reason() is None
+
+    def _device_reason(self) -> str | None:
+        """Why the device cannot be chosen yet: the GPU is wanted and the helper's GPUs are unknown or none."""
+        if self._wanted() != "cpu" and self._gpus is None:
+            return "the native engine has not looked for a GPU yet"
+        if self._wanted() == "gpu" and not self._gpus:
+            return "the native helper has no GPU to use"
+        return None
 
     # ---------------------------------------------------------------- model download and load
     def prepare(self, download: bool = True) -> None:
@@ -208,8 +215,8 @@ class NativeWhisper:
                 if self._wanted() != "cpu":
                     self.devices()
                 model = self.model()
-                if model is None:
-                    return
+                if model is None or self._device_reason() is not None:
+                    return                         # no download or CPU load for a GPU that is not (yet) known
                 for m in (ggml_models.VAD, model):
                     if not ggml_models.present(m, self.root):
                         if not download:
@@ -249,6 +256,8 @@ class NativeWhisper:
         helper = self.helper()
         if self._wanted() != "cpu":
             self.devices()
+        if (why := self._device_reason()) is not None:
+            raise NativeError("unavailable", why)  # never a CPU model in place of the GPU one
         model = self.model()
         if helper is None or model is None or not ggml_models.present(model, self.root):
             raise NativeError("unavailable", "the native model is not available")

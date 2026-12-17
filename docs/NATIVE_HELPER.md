@@ -182,8 +182,10 @@ T09, below). One `whisper` thread owns the model; `whisper.load` answers once th
 Silero VAD model) is loaded and warmed up, and is a no-op for the options already loaded; `whisper.status` events
 say `loading`, `ready` or `failed`. `whisper.transcribe` follows `whisper_engine.py`: speech only through the VAD
 with faster-whisper's `vad_filter` options (threshold 0.5, min silence 2 s, pad 400 ms; each speech chunk starts
-800 ms earlier still, because whisper.cpp's Silero port rises 0.6-0.9 s later than faster-whisper's at a speech onset
-and cut first words off (T09); segment times are mapped back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
+800 ms earlier still (`onset_lead_ms`, 0-2000, for measuring), because whisper.cpp's Silero port rises 0.6-0.9 s
+later than faster-whisper's at some speech onsets and cut first words off (T09; checked on all nine benchmark
+clips, `docs/benchmarks/`; the same port also misses whole stretches of some voices, which the lead cannot fix);
+segment times are mapped back onto the clip), the language rule (none: Whisper detects; one: forced; several: `whisper_lang_auto_detect`
 once, the best of the candidates wins, ties in the given order), `no_context` (=
 `condition_on_previous_text=False`), no timestamp tokens, greedy on the CPU and for previews, beam 5 on the GPU (as
 faster-whisper: beam 5 on CUDA, 1 on the CPU). The answer has `text`,
@@ -230,10 +232,13 @@ Whisper engine choice (T09): `automatic` prefers `native` only where a stored me
 Russian, English; 5, 15, 60 s; FLEURS, CC BY 4.0, committed in `tests/dictation/fixtures/whisper-bench`) through
 both engines with the app's own settings (`whisper_model`/`whisper_device` pairs), cold start and warm, scored by
 word error rate against the reference (Uzbek transcripts transliterated to Latin first: Whisper writes Uzbek in
-Cyrillic). Rule: native is preferred when its WER is not worse than faster-whisper's by more than 2 points in
-**every** language and its warm total is smaller. The measurement is stored in `state/dictation-engine-benchmark.json`
+Cyrillic). Rule: native is preferred when both engines were measured on the whole clip set, its WER is not worse
+than faster-whisper's by more than 2 points in **every** language, and it is faster on the median clip (the median of
+the per-clip warm-time ratios: every length counts alike, one slow 60 s outlier does not decide). The rule errs
+towards faster-whisper, the engine everybody has today. The measurement is stored in `state/dictation-engine-benchmark.json`
 keyed by the settings pair, a machine id (a hash of the CPU and display adapter names) and the app version, read
-when the dictation service is made and when it starts (`reload_benchmark()` for a Settings action); no measurement,
+when the dictation service is made and when it starts (`reload_benchmark()` is there for a Settings action; none
+calls it yet, and the app cannot measure by itself: the clips are test fixtures); no measurement,
 or one for other settings, another machine or another version, leaves `automatic` on faster-whisper. Even when
 preferred, native runs only when it can (`NativeWhisper.usable`), else faster-whisper, and its recognizer still falls
 back per transcription. Results on the development PC: `docs/benchmarks/`.

@@ -324,6 +324,8 @@ class DictationService:
     def reload_benchmark(self, refresh: bool = True) -> None:
         """Reads the stored benchmark again (after scripts/bench_whisper.py --store, or a Settings action)."""
         self._measurements = engine_bench.load(self.state_dir / engine_bench.RECORD_FILE)
+        if self._measurements and self._machine is None:
+            self._machine = engine_bench.machine_id()     # here, not later on the native-events thread
         if refresh:
             if self._started and self._native_chosen():
                 self.native_whisper.prepare()

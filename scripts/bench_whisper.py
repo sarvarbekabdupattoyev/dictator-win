@@ -331,10 +331,10 @@ def report(measurements, clips: list[Clip], info: dict, repeat: int, gaps: list[
                         for lang in langs] + [["all", f"{m.native.total.wer:.1f}", f"{m.whisper.total.wer:.1f}",
                                                f"{m.native.total.wer - m.whisper.total.wer:+.1f}"]],
                        ["language", "native WER %", "faster-whisper WER %", "difference (points)"]), ""]
-        out += [f"Warm total: native {m.native.seconds:.2f} s, faster-whisper {m.whisper.seconds:.2f} s "
-                f"({m.whisper.seconds / m.native.seconds:.2f}x). **Rule → `automatic` picks {verdict}** (native "
-                f"needs WER not worse by more than {eb.ACCURACY_MARGIN:g} points in every language and a smaller warm "
-                "total).", ""]
+        out += [f"Warm total: native {m.native.seconds:.2f} s, faster-whisper {m.whisper.seconds:.2f} s; median "
+                f"clip: native {eb.speed_ratio(m):.2f}x as fast as faster-whisper. **Rule → `automatic` picks "
+                f"{verdict}** (native needs WER not worse by more than {eb.ACCURACY_MARGIN:g} points in every language "
+                "and to be faster on the median clip).", ""]
     if gaps:
         out += ["## Not measured", ""] + [f"- {g}" for g in gaps] + [""]
     out += ["## Transcripts", ""]
@@ -369,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "clips":
         make_clips(args.fleurs, args.out)
         return 0
+    if args.store and args.only:
+        parser.error("--store needs the whole clip set (a subset would replace a real measurement and never count)")
 
     from dictator import __version__
     from dictator.dictation import engine_bench as eb

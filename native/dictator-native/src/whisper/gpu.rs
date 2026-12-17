@@ -118,9 +118,17 @@ impl Device {
 static DEVICES: OnceLock<Vec<Device>> = OnceLock::new();
 
 /// The GPU devices in whisper.cpp's order (index 0 is the one it uses). Enumerates on first call: call it on the
-/// `whisper` thread only.
+/// `whisper` thread only. A panic while enumerating counts as "no GPU" for good (a broken driver is not asked again).
 pub fn devices() -> &'static [Device] {
-    DEVICES.get_or_init(|| if BACKENDS.is_empty() { Vec::new() } else { enumerate() })
+    DEVICES.get_or_init(|| {
+        if BACKENDS.is_empty() {
+            return Vec::new();
+        }
+        std::panic::catch_unwind(enumerate).unwrap_or_else(|_| {
+            log::warn!("looking for GPUs failed: Whisper stays on the CPU");
+            Vec::new()
+        })
+    })
 }
 
 /// The devices if they were enumerated already (for status answers on other threads), else None.

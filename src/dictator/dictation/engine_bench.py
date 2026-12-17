@@ -4,9 +4,14 @@ dictator-native.exe) against faster-whisper, and the rule that reads it.
 The rule (docs/NATIVE_HELPER.md, "Whisper engine choice"): `automatic` prefers `native` only when a stored measurement
 for this machine, this app version and the current `whisper_model` / `whisper_device` settings shows it
 
-* at least as accurate in every language measured: its word error rate is not worse than faster-whisper's by more
-  than `ACCURACY_MARGIN` (2 percentage points), and
-* faster: less warm transcription time over the same clips.
+* measured on the whole committed clip set (`CLIPS`: Uzbek, Russian, English; 5, 15 and 60 s) by both engines,
+* at least as accurate in every language: its word error rate is not worse than faster-whisper's by more than
+  `ACCURACY_MARGIN` (2 percentage points), and
+* faster: on the median clip, its warm time is shorter than faster-whisper's (the median of the per-clip ratios, so
+  every length counts alike and one slow 60-second outlier does not decide).
+
+The rule errs towards faster-whisper, the engine every user has today: where Whisper is poor in both engines (Uzbek),
+a few points of noise are enough to keep it.
 
 No measurement, an unreadable or older-format file, another machine, another app version or other settings: no
 preference, and `automatic` stays with faster-whisper as before. A measurement is made by `scripts/bench_whisper.py
@@ -22,7 +27,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+import statistics
 import sys
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -31,6 +38,9 @@ from pathlib import Path
 from typing import Any
 
 ACCURACY_MARGIN = 2.0            # word error rate, percentage points
+LANGUAGES = ("uz", "ru", "en")
+LENGTHS = (5, 15, 60)
+CLIPS = frozenset(f"{lang}-{n}s" for lang in LANGUAGES for n in LENGTHS)   # tests/dictation/fixtures/whisper-bench
 RECORD_FILE = "dictation-engine-benchmark.json"
 FORMAT = 1
 MAX_RECORDS = 16                 # one per settings pair is plenty; a file that grows beyond it is cut
@@ -187,7 +197,7 @@ class Measurement:
 
 
 def _number(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or value != value or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
         raise ValueError("not a measurement")
     return float(value)
 
@@ -210,16 +220,25 @@ def _run(data: Any) -> EngineRun | None:
                      _number(data["load_seconds"]), clips)
 
 
+def speed_ratio(m: Measurement) -> float:
+    """The median over clips of faster-whisper's warm time divided by native's (> 1: native is faster)."""
+    native = {c.clip: c.seconds for c in m.native.clips}
+    ratios = [c.seconds / native[c.clip] for c in m.whisper.clips if native.get(c.clip, 0) > 0]
+    return statistics.median(ratios) if ratios else 0.0
+
+
 def prefers_native(m: Measurement, margin: float = ACCURACY_MARGIN) -> bool:
-    """The rule: native at least as accurate in every language (WER not worse by more than `margin` points) and
-    faster in total over the same clips."""
+    """The rule: both engines measured on the whole clip set, native at least as accurate in every language (WER
+    not worse by more than `margin` points) and faster on the median clip."""
+    for run in (m.native, m.whisper):
+        names = [c.clip for c in run.clips]
+        if len(names) != len(CLIPS) or set(names) != CLIPS:
+            return False
+        if any(c.language != c.clip.split("-")[0] or c.words == 0 for c in run.clips):
+            return False
     native, whisper = m.native.by_language(), m.whisper.by_language()
-    if not native or set(native) != set(whisper):
-        return False
-    if {c.clip for c in m.native.clips} != {c.clip for c in m.whisper.clips}:
-        return False
-    accurate = all(native[lang].wer <= whisper[lang].wer + margin for lang in native)
-    return accurate and m.native.seconds < m.whisper.seconds
+    accurate = all(native[lang].wer <= whisper[lang].wer + margin for lang in LANGUAGES)
+    return accurate and speed_ratio(m) > 1.0
 
 
 # ---------------------------------------------------------------------------------------------------- the stored file

@@ -17,7 +17,10 @@ pub struct SpeechMap {
 const PER_CS: f32 = 160.0;
 
 /// How much earlier than the VAD says each speech chunk starts (800 ms at 16 kHz; see the module notes).
-pub const ONSET_LEAD: usize = 800 * 16;
+/// `whisper.load` `onset_lead_ms` overrides it (0 to [`MAX_ONSET_LEAD_MS`]), for measuring.
+pub const ONSET_LEAD_MS: u32 = 800;
+pub const ONSET_LEAD: usize = ONSET_LEAD_MS as usize * 16;
+pub const MAX_ONSET_LEAD_MS: u32 = 2000;
 
 impl SpeechMap {
     /// From VAD segments in centiseconds (start, end), each started `lead` samples earlier; clamped to `len`, merged

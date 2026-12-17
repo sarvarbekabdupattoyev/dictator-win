@@ -19,7 +19,7 @@ use whisper_rs::{
 
 use super::gpu::Want;
 use super::lang::{self, Choice};
-use super::speech::{self, SpeechMap};
+use super::speech::SpeechMap;
 
 pub const RATE: usize = 16_000;
 /// The longest clip, like Python's `MAX_SECONDS` ("The dictation is too long.").
@@ -43,6 +43,8 @@ pub struct LoadOptions {
     pub want: Want,
     /// None: whisper.cpp's flash attention on the GPU, off on the CPU (see [`flash_attention`]).
     pub flash_attn: Option<bool>,
+    /// Samples each VAD speech chunk starts earlier (`speech::ONSET_LEAD` unless asked otherwise).
+    pub onset_lead: usize,
 }
 
 /// Flash attention unless asked otherwise: off on the CPU, where it halves the speed of this build (small, 10 s clip,
@@ -231,7 +233,7 @@ impl Model {
                     .segments_from_samples(params, samples)
                     .map_err(|e| EngineError::Failed(format!("voice activity detection failed ({e:?})")))?;
                 let spans: Vec<(f32, f32)> = segments.map(|s| (s.start, s.end)).collect();
-                SpeechMap::from_centiseconds(&spans, samples.len(), speech::ONSET_LEAD)
+                SpeechMap::from_centiseconds(&spans, samples.len(), self.options.onset_lead)
             }
         };
         timings.vad_ms = elapsed_ms(vad_started);

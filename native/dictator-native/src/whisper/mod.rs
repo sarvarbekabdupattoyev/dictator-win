@@ -1,7 +1,8 @@
 //! The `whisper` namespace: whisper.cpp (through `whisper-rs`) on one `whisper` thread, the model loaded once and
 //! kept warm (docs/NATIVE_HELPER.md, "Whisper (T06)"; study 05 §2.4, §5.4).
 //!
-//! Methods: `whisper.load` (model_path, threads, device cpu|auto|gpu, vad_model_path, flash_attn; answers when the
+//! Methods: `whisper.load` (model_path, threads, device cpu|auto|gpu, vad_model_path, flash_attn, onset_lead_ms;
+//! answers when the
 //! model is ready), `whisper.status`, `whisper.devices` (the GPU backends built in and the GPU devices they see),
 //! `whisper.transcribe` (clip id or WAV path, languages, preview; answers a transcript), `whisper.cancel` (one
 //! transcription by its request id, or all). Event: `whisper.status` (loading, ready, failed).
@@ -99,6 +100,9 @@ struct LoadParams {
     /// Benchmarks only: None = the device's default (`engine::flash_attention`).
     #[serde(default)]
     flash_attn: Option<bool>,
+    /// How much earlier each VAD speech chunk starts (`speech::ONSET_LEAD_MS` when absent; 0 to 2000).
+    #[serde(default)]
+    onset_lead_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +178,11 @@ fn load_options(p: LoadParams) -> Result<LoadOptions, MethodError> {
         vad_model_path,
         want,
         flash_attn: p.flash_attn,
+        onset_lead: match p.onset_lead_ms {
+            None => speech::ONSET_LEAD,
+            Some(ms) if ms <= speech::MAX_ONSET_LEAD_MS => ms as usize * 16,
+            Some(_) => return Err(MethodError::bad_request("`onset_lead_ms` is 0 to 2000")),
+        },
     })
 }
 
@@ -391,11 +400,7 @@ fn run() {
             Job::Load { options, responder } => load(&mut model, options, responder),
             Job::Devices { responder } => {
                 let runtime = gpu::runtime_present();
-                let devices = if runtime {
-                    std::panic::catch_unwind(gpu::devices).unwrap_or(&[])
-                } else {
-                    &[]
-                };
+                let devices = if runtime { gpu::devices() } else { &[] };
                 responder.ok(json!({
                     "backends": gpu::BACKENDS,
                     "runtime": runtime,
@@ -433,7 +438,7 @@ fn load(model: &mut Option<Model>, options: LoadOptions, responder: Responder) {
     if !gpu::runtime_present() {
         return responder.err(MethodError::new(ErrorCode::Unavailable, gpu::NO_RUNTIME));
     }
-    let devices = std::panic::catch_unwind(gpu::devices).unwrap_or(&[]);
+    let devices = gpu::devices();
     let on_gpu = match gpu::resolve(options.want, devices.len()) {
         Ok(on_gpu) => on_gpu,
         Err(message) => return responder.err(MethodError::new(ErrorCode::Unavailable, message)),

@@ -250,6 +250,10 @@ fn bad_params_are_refused() {
             "whisper.load",
             json!({"model_path": "C:\\m\\ggml-tiny.bin", "extra": 1}),
         ),
+        (
+            "whisper.load",
+            json!({"model_path": "C:\\m\\ggml-tiny.bin", "onset_lead_ms": 2001}),
+        ),
         ("whisper.load", json!({"model_path": "\\\\server\\m\\ggml-tiny.bin"})),
         ("whisper.transcribe", json!({"wav": "\\\\.\\pipe\\x.wav"})),
         ("whisper.transcribe", json!({"wav": "//server/share/x.wav"})),

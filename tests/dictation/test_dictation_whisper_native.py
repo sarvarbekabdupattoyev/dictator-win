@@ -410,6 +410,29 @@ def test_a_failed_load_is_not_retried_until_something_changes(native):
 def test_a_gpu_setting_without_a_gpu_in_the_helper_leaves_it_to_faster_whisper(native):
     native.settings["device"] = "cuda"
     assert native.nw.reason() == "the native helper has no GPU to use"
+    with pytest.raises(NativeError) as e:               # never the CPU model in place of the GPU one
+        native.nw.transcribe(np.zeros(160, np.float32), ["en"])
+    assert e.value.code == "unavailable" and "no GPU" in e.value.message
+    native.nw.prepare()                                 # nothing to download or load either
+    for _ in range(100):
+        if not native.nw._fetching:
+            break
+        threading.Event().wait(0.02)
+    assert "whisper.load" not in native.helper.names()
+
+
+def test_an_unanswered_gpu_check_loads_nothing_and_the_dictation_does_not_wait_long(native):
+    native.helper.fire(NATIVE_STATE_EVENT, SimpleNamespace(state="ready"))     # a new helper: GPUs unknown
+    native.helper.fail["whisper.devices"] = [NativeError("timeout", "queued behind a load")] * 3
+    timeouts = []
+    call = native.helper.call
+    native.helper.call = lambda m, p=None, timeout=5.0: (timeouts.append((m, timeout)), call(m, p, timeout))[1]
+    assert not native.nw.usable(resolve=True)
+    assert timeouts == [("whisper.devices", 3.0)]
+    with pytest.raises(NativeError) as e:
+        native.nw.ensure_loaded()
+    assert e.value.code == "unavailable" and "GPU" in e.value.message
+    assert "whisper.load" not in native.helper.names()
 
 
 def test_the_gpu_of_a_gpu_build_runs_large_v3_turbo_for_auto(tmp_path):
@@ -468,8 +491,8 @@ def stored_measurement(service, *, native_seconds: float, native_errors: int = 5
     from dictator.dictation import engine_bench as eb
 
     def run(engine, seconds, errors):
-        return eb.EngineRun(engine, "small", "cpu", 1.0, [eb.ClipResult(f"{lang}-5s", lang, seconds, seconds, errors,
-                                                                        100, errors, 500) for lang in ("uz", "en")])
+        return eb.EngineRun(engine, "small", "cpu", 1.0, [
+            eb.ClipResult(clip, clip.split("-")[0], seconds, seconds, errors, 100, errors, 500) for clip in eb.CLIPS])
     s = service.settings
     m = eb.Measurement(s.whisper_model, s.whisper_device, eb.machine_id(), __version__, "2026-12-17T10:00:00Z",
                        run("native", native_seconds, native_errors), run("whisper", 1.0, 5))

@@ -20,7 +20,21 @@ def measurement(native_rows, whisper_rows, *, model="auto", device="auto", machi
                           run("native", native_rows), run("whisper", whisper_rows))
 
 
-BASE = [("uz-5s", "uz", 1.0, 10, 100), ("ru-5s", "ru", 1.0, 5, 100), ("en-5s", "en", 1.0, 2, 100)]
+def rows(seconds=1.0, errors=None, *, lengths=eb.LENGTHS, langs=eb.LANGUAGES):
+    """One row per clip of the committed set: (clip, language, seconds, word_errors, words=100).
+    `seconds` and `errors` may be numbers or {language: value} / {clip: value} maps."""
+    errors = errors if errors is not None else {"uz": 10, "ru": 5, "en": 2}
+
+    def pick(value, clip, lang):
+        if isinstance(value, dict):
+            return value.get(clip, value.get(lang))
+        return value
+    return [(f"{lang}-{n}s", lang, pick(seconds, f"{lang}-{n}s", lang), pick(errors, f"{lang}-{n}s", lang), 100)
+            for lang in langs for n in lengths]
+
+
+BASE = rows()
+FAST = rows(0.5)
 
 
 # ---------------------------------------------------------------------------------------------------- distance
@@ -62,36 +76,49 @@ def test_score_counts_words_and_characters():
 
 # ---------------------------------------------------------------------------------------------------- the rule
 def test_native_is_preferred_when_as_accurate_and_faster():
-    faster = [(c, lang, 0.5, e, w) for c, lang, _s, e, w in BASE]
-    assert eb.prefers_native(measurement(faster, BASE))
+    assert eb.prefers_native(measurement(FAST, BASE))
+    assert eb.speed_ratio(measurement(FAST, BASE)) == pytest.approx(2.0)
 
 
 def test_two_points_worse_is_still_as_accurate_but_more_is_not():
-    within = [("uz-5s", "uz", 0.5, 12, 100), ("ru-5s", "ru", 0.5, 7, 100), ("en-5s", "en", 0.5, 4, 100)]
-    assert eb.prefers_native(measurement(within, BASE))
-    beyond = [("uz-5s", "uz", 0.5, 13, 100), ("ru-5s", "ru", 0.5, 5, 100), ("en-5s", "en", 0.5, 2, 100)]
-    assert not eb.prefers_native(measurement(beyond, BASE))          # Uzbek 3 points worse
+    assert eb.prefers_native(measurement(rows(0.5, {"uz": 12, "ru": 7, "en": 4}), BASE))
+    assert not eb.prefers_native(measurement(rows(0.5, {"uz": 13, "ru": 5, "en": 2}), BASE))   # Uzbek 3 points worse
 
 
 def test_every_language_must_hold_not_only_the_total():
     # Much better in English and Russian, 5 points worse in Uzbek: the total is better, the rule still says no.
-    rows = [("uz-5s", "uz", 0.5, 15, 100), ("ru-5s", "ru", 0.5, 0, 100), ("en-5s", "en", 0.5, 0, 100)]
-    m = measurement(rows, BASE)
+    m = measurement(rows(0.5, {"uz": 15, "ru": 0, "en": 0}), BASE)
     assert m.native.total.wer < m.whisper.total.wer
     assert not eb.prefers_native(m)
 
 
-def test_not_faster_means_faster_whisper():
-    same_speed = [(c, lang, 1.0, 0, w) for c, lang, _s, _e, w in BASE]
-    assert not eb.prefers_native(measurement(same_speed, BASE))       # equal time is not faster
-    slower = [(c, lang, 2.0, 0, w) for c, lang, _s, _e, w in BASE]
-    assert not eb.prefers_native(measurement(slower, BASE))
+def test_faster_means_faster_on_the_median_clip():
+    assert not eb.prefers_native(measurement(rows(1.0, 0), BASE))          # equal time is not faster
+    assert not eb.prefers_native(measurement(rows(2.0, 0), BASE))
+    # Faster on every short clip, much slower on the three 60 s ones: the total says slower, the median clip faster.
+    mostly = rows({f"{lang}-60s": 9.0 for lang in eb.LANGUAGES} | {lang: 0.5 for lang in eb.LANGUAGES})
+    m = measurement(mostly, BASE)
+    assert m.native.seconds > m.whisper.seconds and eb.prefers_native(m)
+    # Slower on every short clip, faster on the long ones only: no.
+    long_only = rows({f"{lang}-60s": 0.1 for lang in eb.LANGUAGES} | {lang: 1.5 for lang in eb.LANGUAGES})
+    assert not eb.prefers_native(measurement(long_only, BASE))
 
 
-def test_different_clips_or_languages_are_no_comparison():
-    assert not eb.prefers_native(measurement(BASE[:2], BASE))
-    other = [("uz-15s", "uz", 0.5, 10, 100), ("ru-5s", "ru", 0.5, 5, 100), ("en-5s", "en", 0.5, 2, 100)]
-    assert not eb.prefers_native(measurement(other, BASE))
+def test_only_the_whole_clip_set_counts():
+    assert len(eb.CLIPS) == 9
+    assert not eb.prefers_native(measurement(rows(0.5, lengths=(5,)), rows(lengths=(5,))))     # a subset
+    assert not eb.prefers_native(measurement(FAST[:-1], BASE[:-1]))
+    assert not eb.prefers_native(measurement(FAST + FAST[:1], BASE + BASE[:1]))                 # a clip twice
+    wrong = [(c, "en" if lang == "uz" else lang, s, e, w) for c, lang, s, e, w in FAST]
+    assert not eb.prefers_native(measurement(wrong, BASE))                                      # language mismatch
+
+
+def test_the_committed_clips_are_the_clip_set():
+    from pathlib import Path
+    manifest = Path(__file__).parent / "fixtures" / "whisper-bench" / "clips.json"
+    clips = json.loads(manifest.read_text(encoding="utf-8"))["clips"]
+    assert {c["clip"] for c in clips} == eb.CLIPS
+    assert all(c["language"] == c["clip"].split("-")[0] and c["reference"] for c in clips)
 
 
 # ---------------------------------------------------------------------------------------------------- the stored file
@@ -105,7 +132,7 @@ def test_store_and_load_round_trip_and_replace_the_same_key(tmp_path):
     eb.store(path, measurement(BASE, BASE, device="cpu"))
     eb.store(path, measurement(FAST, BASE))                           # replaces `first` (same key)
     loaded = eb.load(path)
-    assert [(m.whisper_device, m.native.seconds) for m in loaded] == [("cpu", 3.0), ("auto", 1.5)]
+    assert [(m.whisper_device, m.native.seconds) for m in loaded] == [("cpu", 9.0), ("auto", 4.5)]
     assert loaded[1].native.clips[0] == eb.ClipResult("uz-5s", "uz", 0.5, 1.0, 10, 100, 30, 600)
     assert json.loads(path.read_text(encoding="utf-8"))["format"] == eb.FORMAT
 
@@ -139,7 +166,9 @@ def test_malformed_numbers_drop_only_that_measurement(tmp_path):
     bad["native"]["clips"][0]["seconds"] = -1
     nan = measurement(FAST, BASE, device="cuda").to_json()
     nan["whisper"]["clips"][0]["words"] = True
-    path.write_text(json.dumps({"format": 1, "measurements": [bad, good, nan]}), encoding="utf-8")
+    inf = measurement(FAST, BASE, device="gpu").to_json()
+    inf["native"]["load_seconds"] = float("inf")
+    path.write_text(json.dumps({"format": 1, "measurements": [bad, good, nan, inf]}), encoding="utf-8")
     assert [m.whisper_device for m in eb.load(path)] == ["auto"]
 
 
