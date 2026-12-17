@@ -17,7 +17,6 @@ pub mod resample;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::Deserialize;
@@ -313,30 +312,35 @@ fn status() -> Value {
 
 /// Writes clip `id` (kept, or still being recorded) as a 16-bit WAV at `params.path`.
 fn save(params: &SaveParams) -> Result<Value, MethodError> {
-    let path = Path::new(&params.path);
-    if !path.is_absolute() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
-        return Err(MethodError::bad_request("`path` must be an absolute .wav path"));
-    }
+    let Some(path) = crate::paths::local_path(&params.path, Some("wav")) else {
+        return Err(MethodError::bad_request("`path` must be a local absolute .wav path"));
+    };
+    let too_long = || MethodError::bad_request("the clip is too long");
     let st = state();
     let kept = lock(&st.clips).map.get(&params.id).cloned();
     let samples: Vec<f32> = if let Some(clip) = kept {
-        take_last(&clip.samples, params.last_samples).to_vec()
+        let wanted = take_last(&clip.samples, params.last_samples);
+        if wanted.len() > MAX_SAVE_SAMPLES {
+            return Err(too_long());
+        }
+        wanted.to_vec()
     } else {
         let engine = lock(&st.engine);
         let active = engine.recorder.samples(params.id);
         if active.is_empty() && engine.recorder.start_of(params.id).is_none() {
             return Err(MethodError::bad_request("no such clip"));
         }
-        take_last(active, params.last_samples).to_vec()
+        let wanted = take_last(active, params.last_samples);
+        if wanted.len() > MAX_SAVE_SAMPLES {
+            return Err(too_long());
+        }
+        wanted.to_vec()
     };
-    if samples.len() > MAX_SAVE_SAMPLES {
-        return Err(MethodError::bad_request("the clip is too long"));
-    }
     let bytes = wav_bytes(&samples, 16_000);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
+        .open(&path)
         .map_err(|e| {
             MethodError::new(
                 ErrorCode::Unavailable,
@@ -346,7 +350,7 @@ fn save(params: &SaveParams) -> Result<Value, MethodError> {
     let written = file.write_all(&bytes).and_then(|()| file.flush());
     if let Err(e) = written {
         drop(file);
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&path);
         return Err(MethodError::new(
             ErrorCode::Unavailable,
             format!("cannot write the WAV file: {}", e.kind()),

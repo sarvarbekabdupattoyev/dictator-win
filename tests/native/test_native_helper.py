@@ -284,7 +284,7 @@ def test_killing_the_helper_by_hand_restarts_it_and_replays_state(rig):
     started = time.monotonic()
     os.kill(pid, signal.SIGTERM)                      # TerminateProcess
     waiter.join(5)
-    assert caught and caught[0].code == "not_running" and time.monotonic() - started < 3
+    assert caught and caught[0].code == "lost" and time.monotonic() - started < 3
     wait_for(lambda: h.status().state == "ready", what="the restart")
     assert h.call("test.pid")["pid"] != pid
     assert replays == [1]
@@ -514,7 +514,7 @@ def test_a_crash_settles_every_call_in_flight(rig):
     os.kill(pid, signal.SIGTERM)
     for t in threads:
         t.join(5)
-    assert len(errors) == 20 and {e.code for e in errors} == {"not_running"}
+    assert len(errors) == 20 and {e.code for e in errors} == {"lost"}
 
 
 async def test_a_cancelled_acall_is_forgotten(rig):

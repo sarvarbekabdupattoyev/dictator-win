@@ -36,6 +36,7 @@ class StubHelper:
 
     def __init__(self):
         self.ready = True
+        self.switch = "auto"                            # `off` while native.enabled is false
         self.calls: list[tuple[str, dict]] = []
         self.loaded = False
         self.fail: dict[str, list[NativeError]] = {}
@@ -47,6 +48,10 @@ class StubHelper:
     def use(self, capability, *, wait=0.0):
         assert capability == "whisper"
         return self.ready
+
+    def mode(self, capability):
+        assert capability == "whisper"
+        return self.switch
 
     def on(self, event, fn):
         self.subscribers.setdefault(event, []).append(fn)
@@ -286,6 +291,8 @@ def test_the_transcriber_uses_native_when_chosen_and_falls_back(native):
     assert asyncio.run(t.transcribe(data, ["en"])).text == "from faster-whisper"
     native.helper.fail["whisper.transcribe"] = [NativeError("not_running")]
     assert asyncio.run(t.transcribe(data)).text == "from faster-whisper"
+    native.helper.fail["whisper.transcribe"] = [NativeError("lost", "the helper exited")]   # nothing typed: redo it
+    assert asyncio.run(t.transcribe(data)).text == "from faster-whisper"
     native.helper.fail["whisper.transcribe"] = [NativeError("bad_request", "unsupported WAV file: x")]
     assert asyncio.run(t.transcribe(data)).text == "from faster-whisper"      # our own mistake: faster-whisper
     native.helper.fail["whisper.transcribe"] = [NativeError("busy", "cancelled")]
@@ -376,7 +383,7 @@ def test_the_plan_and_status_name_the_native_engine(tmp_path, native):
 
 def test_losing_the_helper_or_leaving_native_keeps_dictation_available(tmp_path, native):
     service = service_with(tmp_path, native)
-    service._started = True                             # as after start() with native chosen: faster-whisper stopped
+    service._started = service._worker_deferred = True  # as after start() with native chosen: faster-whisper stopped
     service._refresh_plan()
     assert service.status.engine == "native" and not service.worker.started.is_set()
 
@@ -386,10 +393,57 @@ def test_losing_the_helper_or_leaving_native_keeps_dictation_available(tmp_path,
     assert service.worker.started.wait(5)               # and faster-whisper is warming up for it
 
     service.worker = FakeWorker()                       # leaving native with faster-whisper stopped
+    service._worker_deferred = True
     native.helper.ready = True
     service.update_settings(engine="automatic")
     assert service.status.engine == "whisper"
     assert service.worker.started.wait(5)
+
+
+class RestartingWorker(FakeWorker):
+    """Like WhisperWorker: restart() is stop() (listeners hear "stopped" at once), the new config, start()."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.listeners = []
+        self.lock = threading.Lock()
+        self.started_with: list[str] = []
+
+    def on_status(self, fn):
+        self.listeners.append(fn)
+
+    def start(self):
+        with self.lock:
+            if self.status.state != "stopped":
+                return
+            self.started_with.append(self.config.model)
+            self.status.state = "starting"
+            self.started.set()
+
+    def stop(self):
+        self.status.state = "stopped"
+        for fn in self.listeners:
+            fn(self.status)
+
+    def restart(self, config=None):
+        self.stop()
+        threading.Event().wait(0.05)                     # the window a background start() raced into (T11 review)
+        if config is not None:
+            self.config = config
+        self.start()
+
+
+def test_a_model_change_restarts_faster_whisper_with_the_new_model(tmp_path):
+    service = DictationService(state_dir=tmp_path / "state", cache_dir=tmp_path / "cache")   # no helper at all
+    worker = RestartingWorker(service._whisper_config())
+    worker.on_status(lambda _s: service._refresh_plan())
+    service.worker = worker
+    service._started = True                             # as after start(): faster-whisper running
+    worker.start()
+    service.update_settings(whisper_model="large-v3")
+    threading.Event().wait(0.2)
+    assert worker.started_with == ["auto", "large-v3"]
 
 
 def test_a_failed_load_is_not_retried_until_something_changes(native):
@@ -405,6 +459,16 @@ def test_a_failed_load_is_not_retried_until_something_changes(native):
     assert native.nw.usable(resolve=True)
     native.nw.transcribe(np.zeros(160, np.float32), ["en"])
     assert native.helper.names() == ["whisper.load", "whisper.devices", "whisper.load", "whisper.transcribe"]
+
+
+def test_a_switched_off_helper_downloads_nothing(native, monkeypatch):
+    native.helper.switch = "off"                        # native.enabled false (or whisper off), engine `native`
+    fetched = []
+    monkeypatch.setattr(native.nw, "_fetch", lambda m, root: fetched.append(m.file))
+    native.nw.prepare()
+    assert not native.nw.pending() and not native.nw._fetching
+    threading.Event().wait(0.1)
+    assert fetched == [] and native.helper.calls == []
 
 
 def test_a_gpu_setting_without_a_gpu_in_the_helper_leaves_it_to_faster_whisper(native):
@@ -558,7 +622,7 @@ def test_faster_whisper_waits_for_the_native_gpu_check_only_while_it_runs(tmp_pa
                 raise NativeError("timeout", "the driver is slow")
         return call(method, params, timeout)
     native.helper.call = slow_devices
-    service._started = True
+    service._started = service._worker_deferred = True  # as start() with native chosen and its GPU check running
     native.nw.prepare()
     assert native.nw.pending()
     service._refresh_plan()

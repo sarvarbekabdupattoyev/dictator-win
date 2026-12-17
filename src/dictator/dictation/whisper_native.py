@@ -18,7 +18,7 @@ faster-whisper (`whisper_engine.py`) stays the fallback, per operation, when the
 switched on or not ready, no `whisper` feature (an older CPU), its devices not known yet, the GPU asked for and the
 helper having none (a CPU build), the model missing, still downloading or failing to load (not tried again until the
 helper or the settings change), or the call
-failing with `unavailable`, `not_running`, `timeout` (the helper's job is cancelled first), `internal` or `bad_request`
+failing with `unavailable`, `not_running`, `lost`, `timeout` (the helper's job is cancelled first), `internal` or `bad_request`
 (a request this side built wrongly). `busy` means the helper dropped a preview a newer transcription superseded, or a
 cancelled one: nothing to fall back for. Everything the helper answers is untrusted.
 """
@@ -40,7 +40,8 @@ from . import ggml_models
 from .whisper_engine import DEFAULT_LANGUAGES, MAX_BYTES, MAX_SECONDS, WhisperTranscriber
 
 CAPABILITY = "whisper"
-FALLBACK_CODES = frozenset({"unavailable", "not_running", "timeout", "internal", "unknown_method", "bad_request"})
+FALLBACK_CODES = frozenset({"unavailable", "not_running", "lost", "timeout", "internal", "unknown_method",
+                            "bad_request"})
 STALE_WAV_SECONDS = 600                 # leftovers of a crash: older temporary WAVs are deleted on first use
 LOAD_TIMEOUT = 180.0                    # large-v3-turbo from a slow disk
 DEVICES_TIMEOUT = 30.0                  # the first look at the GPUs starts the Vulkan/CUDA driver (and may queue
@@ -203,7 +204,11 @@ class NativeWhisper:
     # ---------------------------------------------------------------- model download and load
     def prepare(self, download: bool = True) -> None:
         """In the background: look for the helper's GPUs (they decide the `auto` model), download what is missing
-        (verified), then load it so the first dictation is warm."""
+        (verified), then load it so the first dictation is warm. Nothing while the helper is switched off: it could
+        not run the model (switching it on calls this again once the helper is ready)."""
+        helper = self.helper()
+        if helper is None or helper.mode(CAPABILITY) == "off":
+            return
         key = (self._generation, self._settings())
         with self._fetch_lock:
             if key in self._fetching:

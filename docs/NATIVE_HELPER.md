@@ -305,9 +305,11 @@ choice" above).
 - `use(capability, wait=0)` → bool, asked each time a capability chooses; starts a wanted helper that is `off`.
 - `mode(capability)` → `auto | on | off` (`off` everywhere while `enabled` is off).
 - `call(method, params, timeout)` (any thread) / `acall(...)` (asyncio, never blocks the loop) → `result`, or
-  `contracts.NativeError(code, message)`: the helper's codes, plus local `not_running` (no process, or it exited
-  while the call waited), `timeout`, `busy` (1024 requests queued), `bad_request` (a request that cannot be sent:
-  not JSON, params not an object, over 4 MiB). Any error = fall back for this one operation.
+  `contracts.NativeError(code, message)`: the helper's codes, plus local `not_running` (no process: the call was
+  not sent), `lost` (the helper exited while the call waited: it may have done it, so input and ACT calls never
+  repeat it in Python; Whisper and observe calls do), `timeout`, `busy` (1024 requests queued), `bad_request` (a request that cannot be sent:
+  not JSON, params not an object, over 4 MiB). An error = fall back for this one operation, except where it may
+  already have acted (input, paste, ACT commands: only `not_running`, `busy`, `unavailable`, `unknown_method`).
 - `on(event, fn)` → unsubscribe; callbacks run in order on one `native-events` thread and must be quick. The queue
   holds 10 000 events or 64 MiB of their lines; beyond that events are dropped, journaled, and reported to
   subscribers of `native.dropped` (`contracts.NATIVE_DROPPED_EVENT`, data = {event: count}) so a stateful adapter

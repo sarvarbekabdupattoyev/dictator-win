@@ -313,7 +313,8 @@ class NativeHelper:
             ids = [id for id, (_f, p) in self._pending.items() if p is proc]
             futures = [self._pending.pop(id)[0] for id in ids]
         for future in futures:
-            _settle(future, error=NativeError("not_running", message))
+            # not `not_running`: the request may have reached the helper and been done before it died (a key sent)
+            _settle(future, error=NativeError("lost", message))
 
     # ------------------------------------------------------------------------------------------------ events
     def on(self, event: str, fn: Callable[[Any], None]) -> Callable[[], None]:
@@ -827,4 +828,4 @@ def _settle(future: Future, *, result: Any = None, error: BaseException | None =
 
 def _not_running(future: Future) -> bool:
     error = future.exception()
-    return isinstance(error, NativeError) and error.code == "not_running"
+    return isinstance(error, NativeError) and error.code in ("not_running", "lost")

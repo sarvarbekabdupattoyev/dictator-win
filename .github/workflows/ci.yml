@@ -86,6 +86,20 @@ jobs:
           path: native/target/release/dictator-native.exe
           if-no-files-found: error
 
+  native-audit:
+    # RustSec advisories for the helper's locked dependencies (docs/NATIVE_HELPER.md, "Build and ship"). Only
+    # Cargo.lock is read, so a Linux runner does it quickly; a known vulnerability fails the job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: Audit native/Cargo.lock
+        run: cargo audit --file native/Cargo.lock
+
   native-gpu:
     # The Vulkan build of the helper (cargo feature gpu-vulkan: whisper.cpp on the GPU, docs/NATIVE_HELPER.md
     # "Whisper on the GPU"). Built and unit-tested here; the runners have no GPU, so the GPU path itself is tested

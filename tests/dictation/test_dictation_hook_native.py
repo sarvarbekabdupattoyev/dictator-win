@@ -479,3 +479,39 @@ def test_without_on_input_events_queue_up_whichever_hook_runs(made):
         assert hook.events.get_nowait().kind == "mouse"
     finally:
         hook.stop()
+
+
+# ---- T11 review fixes ------------------------------------------------------------------------------------------
+
+def test_an_unanswered_check_of_the_running_native_hook_does_not_flap_to_python(made):
+    helper, build, got, _logs = made
+    hook = build()
+    hook.start()
+    assert hook.backend == "native"
+    helper.fail["hook.start"] = NativeError("timeout", "no answer in 5 s")      # a stall, not a lost hook
+    for _ in range(2):
+        with hook._lock:
+            hook._select()
+    assert hook.backend == "native" and FakePythonHook.instances == [] and got == []
+    assert "hook.stop" not in helper.methods()
+    del helper.fail["hook.start"]                                            # answered again: the count restarts
+    with hook._lock:
+        hook._select()
+    helper.fail["hook.start"] = NativeError("timeout", "no answer in 5 s")
+    for _ in range(2):
+        with hook._lock:
+            hook._select()
+    assert hook.backend == "native"
+    with hook._lock:                                                         # the third in a row: Python takes over
+        hook._select()
+    assert hook.backend == "python" and FakePythonHook.instances[-1].running
+
+
+def test_an_error_answer_from_the_running_native_hook_hands_over_at_once(made):
+    helper, build, _got, _logs = made
+    hook = build()
+    hook.start()
+    helper.fail["hook.start"] = NativeError("internal", "the hook thread is gone")
+    with hook._lock:
+        hook._select()
+    assert hook.backend == "python" and "hook.stop" in helper.methods()

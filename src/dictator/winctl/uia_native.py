@@ -30,6 +30,8 @@ from .winutil import process_elevated, process_path
 ALWAYS_NATIVE = frozenset({"list-apps", "list-windows", "list-displays", "status", "permissions", "version",
                            "list-surfaces", "wait"})
 REF_PRODUCERS = frozenset({"snapshot", "find"})
+# Their answers carry a snapshot whose refs the helper holds (open-system-surface snapshots the taskbar / tray).
+SNAPSHOT_MAKERS = REF_PRODUCERS | {"open-system-surface"}
 REF_USERS = frozenset({"get", "is", "screenshot"})
 # ACT commands the helper runs (every ACT command except `launch`).
 NATIVE_ACT = frozenset({
@@ -176,7 +178,7 @@ class NativeUIADriver(UIADriver):
                 raise DesktopError(f"{command} did not complete ({e.code})") from None
             return super().run(command, parsed, stdin, target)        # nothing was changed: ask Python instead
         data = _unwrap(answer)
-        if command in REF_PRODUCERS and isinstance(data, dict) and data.get("snapshot"):
+        if command in SNAPSHOT_MAKERS and isinstance(data, dict) and data.get("snapshot"):
             self._native_sids[str(data["snapshot"])] = None
             while len(self._native_sids) > MAX_SNAPSHOTS:
                 self._native_sids.popitem(last=False)

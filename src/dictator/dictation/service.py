@@ -145,6 +145,8 @@ class DictationService:
         self._measurements = engine_bench.load(self.state_dir / engine_bench.RECORD_FILE)
         self._machine: str | None = None
         self._started = False
+        # faster-whisper was not started because the native engine was chosen; _refresh_plan starts it when needed
+        self._worker_deferred = False
         self._hook: Any = None
         self._mutex: int | None = None
         self._focus: Any = None
@@ -202,7 +204,9 @@ class DictationService:
         if self._native_chosen():
             self.native_whisper.prepare()   # its GPU, download (verified) what is missing, load it warm
         if not self._native_chosen() or not (self.native_whisper.usable() or self.native_whisper.pending()):
-            self.worker.start()             # with the native engine chosen, faster-whisper starts when it is needed
+            self.worker.start()
+        else:
+            self._worker_deferred = True    # with the native engine chosen, faster-whisper starts when it is needed
         self._build_driver()
         if sys.platform == "win32":
             self._start_windows()
@@ -242,6 +246,7 @@ class DictationService:
         if self._paster is not None:
             self._paster.close()
             self._paster = None
+        self._worker_deferred = False
         self.worker.stop()
         self._awake.active.clear()
         self._awake.set(0, False)
@@ -786,12 +791,14 @@ class DictationService:
         self._languages = candidate_languages(s)
         w = self.worker.status
         native = self._native_chosen() and self.native_whisper.usable()
-        # With the native engine chosen faster-whisper may not have been started; submit() starts it on first use,
-        # so while dictation runs a stopped worker still counts, and it is warmed up as soon as it is needed.
-        startable = self._started and w.state == "stopped"
+        # With the native engine chosen at start() faster-whisper was not started (only then: a worker stopped by
+        # restart() for a model change must not be started here with the old config); submit() starts it on first
+        # use, so while dictation runs it still counts, and it is warmed up as soon as it is needed.
+        startable = self._started and self._worker_deferred and w.state == "stopped"
         ready = w.state in ("starting", "loading", "ready") or startable
         waiting = self._native_chosen() and self.native_whisper.pending()   # its GPU check: about a second
         if startable and not native and not waiting:
+            self._worker_deferred = False
             threading.Thread(target=self.worker.start, name="dictation-whisper-start", daemon=True).start()
         reason = None
         if w.state == "failed":
@@ -822,11 +829,13 @@ class DictationService:
         if delta.engine:
             if (old.whisper_model, old.whisper_device) != (new.whisper_model, new.whisper_device):
                 if self.worker.status.state != "stopped" or (self._started and not self._native_chosen()):
+                    self._worker_deferred = False
                     self.worker.restart(self._whisper_config())
                 else:
                     self.worker.config = self._whisper_config()
             if self._started and self._native_chosen():
                 if not self.native_whisper.usable() and self.worker.status.state == "stopped":
+                    self._worker_deferred = False
                     self.worker.start()
                 self.native_whisper.prepare()
             self._refresh_plan()

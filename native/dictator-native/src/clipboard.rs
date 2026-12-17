@@ -129,7 +129,23 @@ struct Store {
     bytes: usize,
 }
 
+/// The first handle of this helper process. Handles never repeat in the next process: a snapshot Python kept across
+/// a helper restart (the paster captures at key press) then names no capture ("unknown clipboard handle") instead of
+/// another one taken since. Below 2^52, so the number is exact in any JSON reader.
+fn handle_base() -> u64 {
+    let pid = u64::from(std::process::id()) & 0xF_FFFF;
+    let time = crate::clock::now_ns() & 0x7FFF_FFFF;
+    (pid << 32) | time
+}
+
 impl Store {
+    fn starting_at(base: u64) -> Self {
+        Store {
+            next: base,
+            ..Store::default()
+        }
+    }
+
     fn insert(&mut self, snapshot: Snapshot) -> u64 {
         self.next += 1;
         let id = self.next;
@@ -467,7 +483,7 @@ fn run_thread(jobs: &Receiver<Job>, ready: &Sender<Result<u32, String>>) {
         let _ = PeekMessageW(&raw mut msg, None, WM_APP, WM_APP, PM_NOREMOVE);
         let _ = ready.send(Ok(GetCurrentThreadId()));
     }
-    let mut store = Store::default();
+    let mut store = Store::starting_at(handle_base());
     loop {
         // SAFETY: a standard message loop on the thread that owns the window.
         let got = unsafe { GetMessageW(&raw mut msg, None, 0, 0) };
@@ -724,6 +740,15 @@ mod tests {
         assert!(!should_preserve(CF_ENHMETAFILE, &[CF_ENHMETAFILE]));
         assert!(!should_preserve(CF_BITMAP, &[CF_BITMAP, CF_DIB]));
         assert!(should_preserve(CF_DIB, &[CF_BITMAP, CF_DIB]));
+    }
+
+    #[test]
+    fn handles_start_where_this_process_says_and_stay_exact_in_json() {
+        let base = handle_base();
+        assert!(base < 1 << 52);
+        let mut store = Store::starting_at(base);
+        assert_eq!(store.insert(snapshot(1)), base + 1);
+        assert_eq!(store.insert(snapshot(1)), base + 2);
     }
 
     #[test]

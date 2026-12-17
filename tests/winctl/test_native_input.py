@@ -83,6 +83,9 @@ def test_locked_and_denied_become_desktop_errors_and_are_not_retried(helper):
     helper.fail[3] = NativeError("timeout")
     with pytest.raises(DesktopError):
         uia.send_chord("enter")
+    helper.fail[4] = NativeError("lost", "the helper exited while the call waited")   # it may have sent it
+    with pytest.raises(DesktopError):
+        uia.send_chord("enter")
     assert helper.python_sent == []
 
 

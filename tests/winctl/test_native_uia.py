@@ -128,7 +128,7 @@ def test_an_act_command_the_helper_did_not_start_falls_back(make, code):
     assert run_native(driver, "clipboard-get") == {"python": "clipboard-get"}
 
 
-@pytest.mark.parametrize("code", ["internal", "bad_request", "denied", "locked", "timeout"])
+@pytest.mark.parametrize("code", ["internal", "bad_request", "denied", "locked", "timeout", "lost"])
 def test_an_act_command_that_may_have_started_never_runs_twice(make, code):
     driver, py = make(FakeHelper({"uia.run": NativeError(code, "x")}), native_refs=True)
     with pytest.raises(DesktopError):
@@ -185,6 +185,15 @@ def test_native_snapshots_are_remembered_and_their_refs_stay_native(make):
     assert run_native(driver, "snapshot", "--root", "@sffffffff:e1") == {"python": "snapshot"}
     assert run_native(driver, "snapshot", "--root", "@s1234567a:e1")["snapshot"] == "s1234567a"
     assert run_native(driver, "screenshot", "@sffffffff:e1") == {"python": "screenshot"}
+
+
+def test_refs_from_an_open_system_surface_snapshot_stay_native(make):
+    helper = FakeHelper({"uia.run": lambda p: {"data": {"snapshot": "sabcdef12", "elements": 3, "tree": "..."}}
+                         if p["command"] == "open-system-surface" else {"data": {"clicked": True}}})
+    driver, py = make(helper, native_refs=True)
+    run_native(driver, "open-system-surface", "--surface", "taskbar")
+    assert run_native(driver, "click", "@sabcdef12:e2") == {"clicked": True}
+    assert [p["command"] for _, p in helper.calls] == ["open-system-surface", "click"] and py.ran == []
 
 
 def test_python_cannot_act_on_a_native_ref(make):

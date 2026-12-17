@@ -183,8 +183,7 @@ struct RunParams {
 
 /// Looks like an absolute local path: a drive letter, not a UNC or device path.
 fn local_absolute(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+    crate::paths::local_path(path, None).is_some()
 }
 
 pub fn register(registry: &mut Registry) {

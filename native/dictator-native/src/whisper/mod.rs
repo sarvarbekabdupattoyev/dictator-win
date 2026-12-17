@@ -36,7 +36,6 @@ use crate::protocol::{ErrorCode, MethodError, NoParams, parse_params};
 const MAX_QUEUED: usize = 8;
 /// A WAV file bigger than 15 minutes of 16 kHz stereo float (plus headers) is refused before it is read.
 const MAX_WAV_BYTES: u64 = (engine::MAX_SAMPLES as u64) * 8 + 1024 * 1024;
-const MAX_PATH_BYTES: usize = 32 * 1024;
 const MAX_THREADS: usize = 64;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -145,18 +144,8 @@ struct Request {
 /// An absolute local path with the given extension (case-insensitive), of a sane length. UNC and device paths
 /// (`\\server\share`, `\\.\pipe\x.wav`, `\\?\...`) are refused: no network access, no blocking pipes.
 fn checked_path(path: &str, extension: &str, what: &str) -> Result<PathBuf, MethodError> {
-    let p = Path::new(path);
-    if path.len() > MAX_PATH_BYTES
-        || path.starts_with("\\\\")
-        || path.starts_with("//")
-        || !p.is_absolute()
-        || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension))
-    {
-        return Err(MethodError::bad_request(format!(
-            "`{what}` must be an absolute .{extension} path"
-        )));
-    }
-    Ok(p.to_path_buf())
+    crate::paths::local_path(path, Some(extension))
+        .ok_or_else(|| MethodError::bad_request(format!("`{what}` must be a local absolute .{extension} path")))
 }
 
 fn load_options(p: LoadParams) -> Result<LoadOptions, MethodError> {

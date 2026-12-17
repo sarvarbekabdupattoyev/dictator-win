@@ -75,6 +75,28 @@ def _tmp_dir() -> Path:
     return path
 
 
+STALE_WAV_SECONDS = 600         # dictated audio a crash left in tmp: older `audio-*.wav` files go on first use
+LATE_UNLINK_SECONDS = 30.0      # a clip_save that timed out may still be written by the helper after we gave up
+
+
+def _sweep(path: Path) -> None:
+    import time
+    limit = time.time() - STALE_WAV_SECONDS
+    for old in path.glob("audio-*.wav"):
+        with contextlib.suppress(OSError):
+            if old.stat().st_mtime < limit:
+                old.unlink()
+
+
+def _unlink_later(path: Path) -> None:
+    def unlink() -> None:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    timer = threading.Timer(LATE_UNLINK_SECONDS, unlink)
+    timer.daemon = True
+    timer.start()
+
+
 class AudioBackend:
     def __init__(self, helper: Any, on_samples: Callable[[np.ndarray, int], None],
                  on_failure: Callable[[str], None], log: Callable[[str], None] | None = None,
@@ -84,6 +106,7 @@ class AudioBackend:
         self.on_failure = on_failure
         self.log = log or (lambda _m: None)
         self.tmp_dir = tmp_dir
+        self._swept = False
         self.level_callback: Callable[[float], None] | None = None
         self.meter_callback: Callable[[np.ndarray, int], None] | None = None
         self.native_open = False                       # the helper's microphone is the one that is open
@@ -110,6 +133,14 @@ class AudioBackend:
             return helper if helper is not None and helper.use("audio") else None
         except Exception:  # noqa: BLE001
             return None
+
+    def tmp(self) -> Path:
+        """Where clip WAVs are exchanged with the helper; the first look deletes ones a crash left behind."""
+        path = self.tmp_dir()
+        if not self._swept:
+            self._swept = True
+            _sweep(path)
+        return path
 
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = CALL_TIMEOUT) -> Any:
         helper = self.helper
@@ -425,13 +456,17 @@ class _NativeRecorder:
             return EMPTY
 
     def _load(self, id: int, last: int | None) -> np.ndarray:
-        path = self._backend.tmp_dir() / f"audio-{secrets.token_hex(8)}.wav"
+        path = self._backend.tmp() / f"audio-{secrets.token_hex(8)}.wav"
         params: dict[str, Any] = {"id": id, "path": str(path)}
         if last is not None:
             params["last_samples"] = int(last)
         try:
             self._backend.call("audio.clip_save", params, 10.0)
             samples, rate = read_wav(path.read_bytes())
+        except NativeError as e:
+            if e.code == "timeout":
+                _unlink_later(path)              # the helper may still write it: dictated audio never stays
+            raise
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(path)

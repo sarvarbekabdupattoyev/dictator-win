@@ -40,6 +40,13 @@ def test_encode_request_never_builds_a_line_over_the_limit():
     assert e.value.code == "bad_request"
 
 
+def test_only_the_helpers_own_error_codes_pass():
+    for code, seen in (("denied", "denied"), ("unknown_method", "unknown_method"), ("not_running", "internal"),
+                       ("lost", "internal"), ("bad\\nline", "internal"), ("", "internal"), (5, "internal")):
+        line = json.dumps({"id": 4, "ok": False, "error": {"code": code, "message": "m"}}).encode()
+        assert p.parse_line(line).code == seen
+
+
 def test_parse_response_ok_and_error():
     r = p.parse_line(b'{"id":3,"ok":true,"result":{"pong":true}}\n')
     assert r == p.Response(id=3, ok=True, result={"pong": True})

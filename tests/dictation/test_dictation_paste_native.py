@@ -115,7 +115,7 @@ def test_a_helper_that_cannot_take_the_call_falls_back_for_that_call(platform, c
     assert len([line for line in p.logs if code in line]) == 1      # reported once
 
 
-@pytest.mark.parametrize("code", ["denied", "locked", "timeout", "internal"])
+@pytest.mark.parametrize("code", ["denied", "locked", "timeout", "internal", "lost"])
 def test_a_failure_that_may_have_sent_keys_is_raised_not_retried(platform, code):
     p, helper = platform
     helper.fail["input.chord"] = NativeError(code, "x")

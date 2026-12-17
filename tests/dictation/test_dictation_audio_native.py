@@ -335,3 +335,46 @@ def test_concurrent_events_and_calls_do_not_deadlock(made):
         made.recorder.cancel(100 + i)
     thread.join(5)
     assert done and wait_for(lambda: len(events) == 29)
+
+
+def test_dictated_audio_a_crash_left_behind_is_deleted_once(tmp_path):
+    import os
+    import time
+
+    from dictator.dictation.audio_native import STALE_WAV_SECONDS
+    old, fresh, other = tmp_path / "audio-0a.wav", tmp_path / "audio-0b.wav", tmp_path / "keep.wav"
+    for f in (old, fresh, other):
+        f.write_bytes(b"RIFF")
+    past = time.time() - STALE_WAV_SECONDS - 60
+    os.utime(old, (past, past))
+    os.utime(other, (past, past))
+    backend = AudioBackend(None, lambda *_: None, lambda _r: None, tmp_dir=lambda: tmp_path)
+    assert backend.tmp() == tmp_path
+    assert not old.exists() and fresh.exists() and other.exists()
+    os.utime(fresh, (past, past))
+    backend.tmp()                                       # once per backend: a running dictation's files are safe
+    assert fresh.exists()
+
+
+def test_a_clip_save_that_timed_out_is_deleted_later_too(tmp_path, monkeypatch):
+    from dictator.dictation import audio_native
+    monkeypatch.setattr(audio_native, "LATE_UNLINK_SECONDS", 0.05)
+    written = []
+
+    class Helper:
+        def on(self, event, fn):
+            return lambda: None
+
+        def call(self, method, params=None, timeout=5.0):
+            written.append(Path(params["path"]))
+            raise NativeError("timeout", "no answer")
+
+    backend = AudioBackend(Helper(), lambda *_: None, lambda _r: None, tmp_dir=lambda: tmp_path)
+    recorder = audio_native._NativeRecorder(backend)
+    assert len(recorder.samples(7)) == 0
+    written[0].write_bytes(b"late")                     # the helper finished writing after Python gave up
+    for _ in range(100):
+        if not written[0].exists():
+            break
+        time.sleep(0.02)
+    assert not written[0].exists()

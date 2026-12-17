@@ -17,7 +17,10 @@ PROTOCOL_MAJOR = 1
 MAX_LINE = 4 * 1024 * 1024          # bytes per line, without the "\n"; the helper refuses longer lines
 MAX_METHOD = 128
 MAX_EVENT = 64
-MAX_CODE = 64
+# The codes the helper answers with (docs/NATIVE_HELPER.md). Anything else becomes `internal`: a helper must not
+# forge a local code (`not_running`, `lost`: callers fall back on those) or put odd text into the journal.
+HELPER_CODES = frozenset({"bad_request", "unknown_method", "unavailable", "timeout", "busy", "denied", "locked",
+                          "internal"})
 MAX_ERROR_MESSAGE = 512
 MAX_VERSION = 64
 MAX_FEATURES = 64
@@ -119,7 +122,7 @@ def _response(value: dict[str, Any]) -> Response:
     code = error.get("code")
     message = error.get("message")
     return Response(id=id, ok=False,
-                    code=code[:MAX_CODE] if isinstance(code, str) and code else "internal",
+                    code=code if code in HELPER_CODES else "internal",
                     message=message[:MAX_ERROR_MESSAGE] if isinstance(message, str) else "")
 
 

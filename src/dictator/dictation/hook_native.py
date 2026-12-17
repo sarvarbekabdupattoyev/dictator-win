@@ -34,6 +34,11 @@ CALL_TIMEOUT = 2.0
 START_TIMEOUT = 5.0             # the helper waits up to 1 s for another helper's hook to go, then installs
 QUICK_TIMEOUT = 0.5             # calls on the gesture controller's thread
 RESELECT_INTERVAL = 5.0         # the worker re-checks where the hook should run even without a state event
+# A check of a running native hook that gets no answer (`timeout`, or the client's queue `busy`) is retried at the next
+# look this many times before the Python hook takes over: a hung helper is the supervisor's to kill and restart (its
+# `native.state` switches the hook then), and every switch cancels a dictation in progress.
+KEEP_TRIES = 3
+KEEP_TOLERATED = frozenset({"timeout", "busy"})
 DEFAULT_SETTLE_NS = 250_000_000
 _U32 = 2**32
 _U64 = 2**64
@@ -109,6 +114,7 @@ class NativeKeyboardHook:
         self._generation = 0                            # native starts, so a revision never repeats across them
         self._misses = 0
         self._has_run = False                           # a hook ran before: a switch tells the gesture machine
+        self._keep_failures = 0                         # unanswered checks of the running native hook in a row
         self._reported: set[str] = set()
         self._unsubscribe: list[Callable[[], None]] = []
         self._work: queue.SimpleQueue[str | None] = queue.SimpleQueue()
@@ -340,7 +346,7 @@ class NativeKeyboardHook:
         target = "native" if self._native_usable(wait) else "python"
         if target == "native" and self._backend == "native":
             # Still the same helper? A restarted one answers `already: false` and gets the policy first.
-            self._start_native()
+            self._start_native(keep=True)
             if self._backend == "native":
                 return
             target = "python"
@@ -368,22 +374,31 @@ class NativeKeyboardHook:
         if target == "python":
             self._start_python(raise_errors)
 
-    def _start_native(self) -> None:
+    def _start_native(self, keep: bool = False) -> None:
         """Under self._lock: (re)start the helper's hook with the current policy. On failure the backend is `none`
         and the helper was asked to stop its hook: a start that timed out may have installed it anyway, and the
         Python hook must not run beside it. (If even that stop gets no answer the helper is hung and is about to be
-        killed; the Python hook, installed last, is called first by Windows meanwhile.)"""
+        killed; the Python hook, installed last, is called first by Windows meanwhile.) `keep`: a check of the
+        native hook already running, where an unanswered call is tolerated KEEP_TRIES - 1 times in a row."""
         sent = policy_params(self.policy)
         try:
             self._helper.call("hook.set_policy", sent, timeout=CALL_TIMEOUT)
             result = self._helper.call("hook.start", {}, timeout=START_TIMEOUT)
         except Exception as e:  # noqa: BLE001 - NativeError, or a broken helper object
+            if keep and self._backend == "native" and isinstance(e, NativeError) and e.code in KEEP_TOLERATED:
+                self._keep_failures += 1
+                if self._keep_failures < KEEP_TRIES:
+                    self._report(f"keep:{e.code}", f"native keyboard hook: a check got no answer ({e.code}); "
+                                                   "looking again")
+                    return
+            self._keep_failures = 0
             self._backend = "none"
             what = f"{e.code}: {e.message[:_MAX_DETAIL]}" if isinstance(e, NativeError) else type(e).__name__
             self.log(f"native keyboard hook unavailable ({what}); using the Python hook")
             self._call_quietly("hook.stop", None, QUICK_TIMEOUT)
             self._flags = 0
             return
+        self._keep_failures = 0
         already = isinstance(result, dict) and result.get("already") is True
         if self._backend == "native" and already:
             return

@@ -13,6 +13,7 @@ pub mod input;
 pub mod keys;
 pub mod logging;
 pub mod outbox;
+pub mod paths;
 pub mod protocol;
 pub mod server;
 pub mod sys;

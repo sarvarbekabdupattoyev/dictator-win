@@ -402,8 +402,9 @@ NATIVE_DROPPED_EVENT = "native.dropped"   # local event: events were dropped (qu
 
 class NativeError(Exception):
     """A helper call that did not succeed. `code` is the helper's error code (bad_request, unknown_method,
-    unavailable, timeout, busy, denied, locked, internal) or a local one: not_running (no helper process, or it
-    exited while the call waited), timeout (no answer in time), busy (too many requests queued)."""
+    unavailable, timeout, busy, denied, locked, internal) or a local one: not_running (no helper process: the call
+    was not sent), lost (the helper exited while the call waited: it may have done it), timeout (no answer in time),
+    busy (too many requests queued)."""
 
     def __init__(self, code: str, message: str = ""):
         super().__init__(f"{code}: {message}" if message else code)

@@ -243,7 +243,7 @@ impl AudioRing {
         for i in skip..self.count {
             out.push(self.storage[(self.head + i) % self.capacity]);
         }
-        (start + nanoseconds_for(skip), out)
+        (start.saturating_add(nanoseconds_for(skip)), out)
     }
 }
 
@@ -445,7 +445,8 @@ impl ClipRecorder {
     fn complete(&mut self, id: u64, now: u64, expired: bool, force: bool) -> Option<ClipEvent> {
         let a = self.active.get(&id)?;
         let (through, deadline) = (a.through?, a.deadline?);
-        let recorded_through = a.start + nanoseconds_for(a.samples.len());
+        // saturating: `start` can come from Python's `from_time` as it is (an empty ring)
+        let recorded_through = a.start.saturating_add(nanoseconds_for(a.samples.len()));
         if !(force || recorded_through >= through || (expired && now >= deadline)) {
             return None;
         }
