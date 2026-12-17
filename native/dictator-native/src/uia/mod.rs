@@ -258,7 +258,10 @@ pub fn register(registry: &mut Registry) {
             ));
         }
         let limit = Duration::from_millis(p.timeout_ms.unwrap_or(DEFAULT_LIMIT_MS).clamp(100, MAX_LIMIT_MS));
+        // read here, in arrival order with `input.halt`: a halt sent after this request stops its keys
+        let halts = crate::input::halts();
         post(responder, move |state| {
+            state.halts_at_request = halts;
             let parsed = Parsed {
                 positional: p.positional,
                 flags: p.flags,

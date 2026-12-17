@@ -97,10 +97,9 @@ def install(harness: Harness) -> WinCtl:
             return
 
         def halt() -> None:
-            try:
-                if helper.use("input"):
-                    helper.call("input.halt", {}, timeout=2.0)
-            except Exception as e:  # noqa: BLE001 - an older or stopped helper: the Python checks still hold
+            try:            # never starts the helper: one that isn't running is typing nothing
+                helper.call("input.halt", {}, timeout=2.0)
+            except Exception as e:  # noqa: BLE001 - not running, or an older helper: the Python checks still hold
                 log(f"input.halt: {type(e).__name__}")
         asyncio.get_running_loop().run_in_executor(None, halt)
 

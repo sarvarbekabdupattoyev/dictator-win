@@ -5,17 +5,18 @@
 0.7.0 was tagged but never published; this release carries it.
 
 - **Esc twice stops the agent; your own input pauses it** (`winctl/interrupt.py`). While a desktop-control or
-  `run_powershell` call runs (and for 20 s after), a low-level keyboard hook and a mouse poll watch for the user.
-  Keys marked with the agent's or dictation's `dwExtraInfo` never count, nor does a held key's auto-repeat. Esc
-  twice within a second cancels the runs that used the PC (`TurnService.cancel_session`), kills a running PowerShell
-  script and refuses further PC calls of those runs. Any other key, a mouse button or 24 px of travel within a
-  second pauses the runs that used desktop control (not a background script) until the next run (switch
-  `pauseOnInput`, on by default): their next call, an approved one included, is refused with a message telling the
-  model to stop and report, and typing in progress stops before its next batch of keys, in Python and in the
-  helper (new `input.halt`). Input in Dictator's own windows (the chat, an approval) is never a takeover. The hook
-  is re-installed every 10 s (Windows drops a slow one silently) and only queues; decisions run on the event loop.
-  A call that lost its run id never lifts a halt. A toast says what happened. `ToolContext.run_started` tells one
-  run from the next.
+  `run_powershell` call runs (and for 20 s after), a low-level keyboard hook and a mouse poll watch for the user. Keys
+  marked with the agent's or dictation's `dwExtraInfo` never count, nor does a held key's auto-repeat. Esc twice
+  within a second cancels the runs that used the PC (`TurnService.cancel_session`), kills a running PowerShell script
+  and refuses further PC calls of those runs. Any other key, a mouse button or 24 px of travel within a second pauses
+  the runs that used desktop control (not a background script) until the next run (switch `pauseOnInput`, on by
+  default; the mouse on its way to an approval doesn't count): their next call, an approved one or an approved script
+  included, is refused with a message telling the model to stop and report, and typing in progress stops before its
+  next batch of keys, in Python and in the helper (new `input.halt`; the helper compares with the count when the
+  request arrived). Input in Dictator's own windows (the chat, an approval) is never a takeover. The hook is
+  re-installed every 10 s (Windows drops a slow one silently) and only queues; decisions run on the event loop. A call
+  that lost its run id never lifts a halt. A toast says what happened. `ToolContext.run_started` tells one run from
+  the next.
 - **Password fields blacked out of screenshots.** Python and the native helper look up the window's UIA
   `IsPassword` fields before and after the pixels are taken and paint them black (3 px pad) before the PNG is
   encoded; when UI Automation can't answer there is no picture, nor when the window has password fields and Windows
@@ -24,9 +25,10 @@
   `masked`, the number of fields.
 - **Instant commands without the model** (`winctl/instant.py`). A whole message in Uzbek, English or Russian such as
   "scroll down", "keyingi tab", "открой блокнот" or "press ctrl+s" runs through `DesktopControl` on the window behind
-  Dictator's own (always-on-top and tool windows skipped, and Telegram Desktop for a message from Telegram), in
-  milliseconds. Phrases are commands with an object; bare words that also answer the agent ("вперёд", "yangila")
-  are not, and a reply within 30 min to an agent message ending in a question always goes to the model. Only the
+  Dictator's own (tool windows and small always-on-top ones skipped, and Telegram Desktop for a message from Telegram), in
+  milliseconds. Phrases are commands with an object; bare words that also answer the agent ("вперёд", "yangila",
+  "вниз") are not, and a reply within 30 min to an agent message that asks something near its end always goes to
+  the model. Only the
   user's own words count: the app's chat and the owner's bot chat pass `message(instant=True)`; automations, side
   chats and the API go to the model. Allow / Ask / Never,
   app approvals and every refusal apply; off with Windows control off, the operate rule on Never, Lockdown on, or

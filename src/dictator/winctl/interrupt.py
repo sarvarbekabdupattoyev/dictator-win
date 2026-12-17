@@ -25,6 +25,7 @@ to take the PC back from an agent at once, without finding a Stop button.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import math
 import os
@@ -71,14 +72,12 @@ class Arbiter:
         self.stop_window = stop_window
         self.move_px = move_px
         self._esc_at: float | None = None
-        self._travel = 0.0
-        self._moved_at: float | None = None
+        self._steps: collections.deque[tuple[float, float]] = collections.deque()   # (when, px) within TRAVEL_WINDOW
         self._held: set[int] = set()
 
     def reset(self) -> None:
         self._esc_at = None
-        self._travel = 0.0
-        self._moved_at = None
+        self._steps.clear()
         self._held.clear()
 
     def key(self, vk: int, extra: int, at: float, down: bool = True) -> Verdict | None:
@@ -107,15 +106,15 @@ class Arbiter:
         return Verdict("takeover", "mouse")
 
     def moved(self, dx: float, dy: float, at: float) -> Verdict | None:
+        """MOVE_PX of travel within the last TRAVEL_WINDOW seconds: slow drift and small bumps never add up."""
         step = math.hypot(dx, dy)
         if not step:
             return None
-        if self._moved_at is None or at - self._moved_at > TRAVEL_WINDOW:
-            self._travel = 0.0
-        self._moved_at = at
-        self._travel += step
-        if self._travel >= self.move_px:
-            self._travel = 0.0
+        self._steps.append((at, step))
+        while self._steps and at - self._steps[0][0] > TRAVEL_WINDOW:
+            self._steps.popleft()
+        if sum(px for _, px in self._steps) >= self.move_px:
+            self._steps.clear()
             return Verdict("takeover", "mouse")
         return None
 
@@ -324,17 +323,21 @@ class Interrupts:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: dict[str, set[asyncio.Task]] = {}
+        self._asking = 0                # approvals waiting: the mouse is on its way to them
         self._quiet_until = 0.0
 
     def quiet(self, confirm: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
-        """`confirm`, wrapped: for AFTER_ANSWER seconds after an approval is answered (also from Telegram), the user's
-        input is not a takeover. (While it is open, input in it is input in Dictator's own window: never one; and the
-        watch ignores the mouse for AFTER_ANSWER seconds after any click in Dictator's windows.)"""
+        """`confirm`, wrapped: while an approval waits, the mouse (moving to it, across other windows) is not a
+        takeover, and for AFTER_ANSWER seconds after it is answered (also from Telegram) no input is. Keys typed into
+        other apps meanwhile still are; input in the dialog itself is input in Dictator's own window: never one."""
         async def asking(request: Any) -> Any:
+            with self._lock:
+                self._asking += 1
             try:
                 return await confirm(request)
             finally:
                 with self._lock:
+                    self._asking -= 1
                     self._quiet_until = self.now() + AFTER_ANSWER
         return asking
 
@@ -437,7 +440,7 @@ class Interrupts:
         stop = verdict.kind == "stop"
         with self._lock:
             now = self.now()
-            if not stop and now < self._quiet_until:
+            if not stop and (now < self._quiet_until or (self._asking and verdict.reason == "mouse")):
                 return
             cutoff = now - self.grace
             keys = []

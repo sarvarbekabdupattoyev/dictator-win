@@ -92,8 +92,9 @@ class MacService:
             if halt:
                 return ToolResult(ok=False, error=halt)
             try:
-                result = await self._acting(ctx, self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted),
-                                            screen=False)
+                call = self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted,
+                                            halted=lambda: self._halted(ctx))
+                result = await self._acting(ctx, call, screen=False)
             except PowerShellError as e:
                 self.log(f"run_powershell ← {e}")
                 return ToolResult(ok=False, error=str(e))

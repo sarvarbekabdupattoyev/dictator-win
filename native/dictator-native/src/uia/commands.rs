@@ -197,6 +197,9 @@ pub struct State {
     lookups: VecDeque<(String, Vec<IUIAutomationElement>)>,
     counter: u64,
     hasher: RandomState,
+    /// `input::halts()` when the request being run arrived (reader thread): a halt after that stops its keys, even
+    /// one that came while the window was being brought to the front.
+    pub halts_at_request: u64,
 }
 
 fn bool_of(v: &VARIANT) -> Option<bool> {
@@ -438,6 +441,7 @@ impl State {
             lookups: VecDeque::new(),
             counter: 0,
             hasher: RandomState::new(),
+            halts_at_request: crate::input::halts(),
         })
     }
 
@@ -1071,14 +1075,20 @@ impl State {
             (win.hwnd, win.title)
         };
         let window = hwnd_of(hwnd);
-        let (width, height, png, masked) =
-            capture::capture_masked(window, || self.password_rects(window)).map_err(|e| {
-                if e == SCREENSHOT_BLIND || e == SCREENSHOT_SCALED {
-                    Fail::new(&e)
-                } else {
-                    Fail::safe(format!("no screenshot: {e}"))
-                }
-            })?;
+        // a lazy tree is asked twice on the first look only
+        let mut first = true;
+        let (width, height, png, masked) = capture::capture_masked(window, || {
+            let rects = self.password_rects(window, first);
+            first = false;
+            rects
+        })
+        .map_err(|e| {
+            if e == SCREENSHOT_BLIND || e == SCREENSHOT_SCALED {
+                Fail::new(&e)
+            } else {
+                Fail::safe(format!("no screenshot: {e}"))
+            }
+        })?;
         let folder = std::path::Path::new(dir);
         std::fs::create_dir_all(folder).map_err(|e| Fail::failed(&e.to_string()))?;
         self.counter += 1;
@@ -1103,9 +1113,13 @@ impl State {
     /// Screen rectangles of every password field in a window (UIA IsPassword); `SCREENSHOT_BLIND` when UI
     /// Automation can't tell and `SCREENSHOT_SCALED` when the fields can't be placed on the picture: then no picture
     /// may be taken (`uia.password_rects`).
-    fn password_rects(&self, hwnd: windows::Win32::Foundation::HWND) -> Result<Vec<capture::Rect>, String> {
+    fn password_rects(
+        &self,
+        hwnd: windows::Win32::Foundation::HWND,
+        retry: bool,
+    ) -> Result<Vec<capture::Rect>, String> {
         let mut rects = self.find_password_rects(hwnd)?;
-        if rects.is_empty() && LAZY_TREES.contains(&window_class(hwnd).as_str()) {
+        if rects.is_empty() && retry && LAZY_TREES.contains(&window_class(hwnd).as_str()) {
             std::thread::sleep(Duration::from_millis(200));
             rects = self.find_password_rects(hwnd)?;
         }

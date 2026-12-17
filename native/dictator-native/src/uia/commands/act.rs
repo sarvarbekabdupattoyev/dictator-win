@@ -106,12 +106,13 @@ struct Guard {
 }
 
 impl Guard {
-    fn new(hwnd: u64, owner: Option<u32>) -> Self {
+    /// `halts`: `input::halts()` when the request arrived (`State::halts_at_request`).
+    fn new(hwnd: u64, owner: Option<u32>, halts: u64) -> Self {
         let hwnd = hwnd_of(hwnd);
         Self {
             hwnd,
             owner: owner.unwrap_or_else(|| window_pid(hwnd)),
-            halts: crate::input::halts(),
+            halts,
         }
     }
 
@@ -297,7 +298,7 @@ impl State {
         self.front(hwnd)?;
         // SAFETY: plain UIA call.
         unsafe { el.SetFocus() }?;
-        let guard = Guard::new(hwnd, owner);
+        let guard = Guard::new(hwnd, owner, self.halts_at_request);
         input::type_text_guarded(text, Source::Agent, &mut || guard.check()).map_err(guarded_failure)?;
         Ok(done(&[
             ("ref", json!(reference)),
@@ -326,7 +327,7 @@ impl State {
             self.front(key.0)?;
             key
         };
-        let guard = Guard::new(hwnd, owner);
+        let guard = Guard::new(hwnd, owner, self.halts_at_request);
         input::press_chord_guarded(&chord, Source::Agent, &mut || guard.check()).map_err(guarded_failure)?;
         Ok(done(&[("pressed", json!(chord)), ("input", json!("keyboard"))]))
     }
@@ -338,7 +339,7 @@ impl State {
         self.front(hwnd)?;
         // SAFETY: plain UIA call.
         unsafe { el.SetFocus() }?;
-        let guard = Guard::new(hwnd, owner);
+        let guard = Guard::new(hwnd, owner, self.halts_at_request);
         input::press_chord_guarded("shift+f10", Source::Agent, &mut || guard.check()).map_err(guarded_failure)?;
         Ok(done(&[
             ("ref", json!(reference)),
@@ -775,13 +776,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_halt_stops_a_guarded_send_that_began_before_it() {
-        let guard = Guard::new(0, Some(0));
-        crate::input::halt();
-        let refused = guard.check().unwrap_err();
+    fn a_halt_after_the_request_arrived_stops_its_keys() {
+        let arrived = crate::input::halts();
+        crate::input::halt(); // while the window was still being brought to the front
+        let refused = Guard::new(0, Some(0), arrived).check().unwrap_err();
         assert!(refused.message.contains("took the PC back"), "{}", refused.message);
-        // a send that begins after the halt is not stopped by it (its own window checks still apply)
-        let later = Guard::new(0, Some(0)).check().err();
+        // a request that arrives after the halt is not stopped by it (its own window checks still apply)
+        let later = Guard::new(0, Some(0), crate::input::halts()).check().err();
         assert!(later.is_none_or(|f| !f.message.contains("took the PC back")));
     }
 

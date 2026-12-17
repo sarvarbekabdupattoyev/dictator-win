@@ -22,6 +22,7 @@ from .uploads import FileUploadStore, UploadLimit
 
 NO_REPLY = "NO_REPLY"
 ASKED_FOR = 30 * 60      # seconds an agent question is still waiting for its answer (no instant commands)
+ASKED_TAIL = 300         # a question mark in the reply's last characters is a question to the user
 _turn_ids = itertools.count(1)
 
 PLAN_WRAPPER = (
@@ -131,11 +132,12 @@ class Turns:
         return "", ""
 
     def _asked(self, chat: str) -> bool:
-        """The agent's last reply in this chat, from the last ASKED_FOR minutes, ends with a question."""
+        """The agent's last reply in this chat, from the last ASKED_FOR seconds, asks something near its end."""
         for entry in reversed(self.history.messages(chat)[-4:]):
             if entry.get("role") == "assistant":
                 recent = time.time() - float(entry.get("at") or 0) < ASKED_FOR
-                return recent and str(entry.get("text") or "").rstrip().rstrip(" *_)»\"'").endswith(("?", "？"))
+                tail = str(entry.get("text") or "")[-ASKED_TAIL:]
+                return recent and ("?" in tail or "？" in tail)
         return False
 
     # ------------------------------------------------------------------ TurnService

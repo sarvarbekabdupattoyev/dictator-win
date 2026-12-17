@@ -156,7 +156,9 @@ class PowerShellTool:
     elevated: Callable[[], bool] = is_elevated
     log: Callable[[str], None] = lambda message: None
 
-    async def call(self, args: dict[str, Any], *, chat: str | None = None, tainted: bool = False) -> dict[str, Any]:
+    async def call(self, args: dict[str, Any], *, chat: str | None = None, tainted: bool = False,
+                   halted: Callable[[], str | None] | None = None) -> dict[str, Any]:
+        """`halted()`: why the run may no longer act (the user stopped or paused it), checked once approved."""
         perms = self.permissions()
         if perms is None or not perms.enabled:
             raise PowerShellError("Windows scripts are turned off in Dictator")
@@ -176,6 +178,8 @@ class PowerShellTool:
                 allow_always=not tainted, remote_ok=True, chat=chat))
             if result.answer != "approved":
                 raise PowerShellError("The user declined this request.")
+            if halted is not None and (reason := halted()):    # stopped or paused while the approval waited
+                raise PowerShellError(reason)
         self.log(f"run_powershell running ({len(script)} chars, {timeout} s)")
         result = await self.runner(script, timeout)
         self.log(f"run_powershell ← exit {result.get('exit_code')}")

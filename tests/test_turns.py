@@ -187,6 +187,9 @@ async def test_an_answer_to_the_agents_question_is_never_an_instant_command(setu
     turns.history.append("q", "assistant", "Shall I send the email to the team?")
     await collect(turns.message("q", "scroll down", instant=True))     # it answers the question: the model
     assert seen == [] and len(fake.requests) == 1
+    turns.history.append("q", "assistant", "Top or bottom? Tell me and I'll put it there.")
+    await collect(turns.message("q", "scroll down", instant=True))     # a question near the end counts too
+    assert seen == []
     turns.history.append("q", "assistant", "Sent.")
     await collect(turns.message("q", "scroll down", instant=True))
     assert seen == ["scroll down"]

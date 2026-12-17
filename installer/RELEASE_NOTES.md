@@ -18,10 +18,10 @@
 - **Skrinshotlarda parollar ko'rinmaydi.** Rasm modelga borishidan oldin oynadagi parol maydonlari (UI Automation
   `IsPassword`) qora rang bilan yopiladi. Maydonlarni aniqlab bo'lmasa yoki ularni rasmda aniq joylab bo'lmasa
   (Windows masshtablagan eski ilova), rasm umuman olinmaydi.
-- **Modelsiz tezkor buyruqlar.** «pastga», «keyingi tab», «sahifani yangila», «oynani yig'», «notepadni och», «press ctrl+s»
+- **Modelsiz tezkor buyruqlar.** «pastga aylantir», «keyingi tab», «sahifani yangila», «oynani yig'», «notepadni och», «press ctrl+s»
   kabi xabar millisekundlarda bajariladi, modelga so'rov ketmaydi. O'zbek, ingliz va rus tillarida; faqat butun
   xabar shunday buyruq bo'lsa va faqat o'zingiz yozsangiz (Dictator oynasi yoki o'z Telegram botingiz, ovozli
-  xabar ham). Agent savoliga javob («oldinga», «yangila») buyruq hisoblanmaydi — u modelga boradi. Buyruq Dictator
+  xabar ham). Agent savoliga javob («oldinga», «yangila», «pastga») buyruq hisoblanmaydi — u modelga boradi. Buyruq Dictator
   orqasidagi oynaga boradi. **Ruxsat / So'rash / Hech qachon** qoidalari va tasdiqlash avvalgidek ishlaydi; Lockdown
   yoqilganda buyruqlar ishlamaydi. Shu bo'limda o'chiriladi.
 
@@ -175,10 +175,10 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 - **Пароли не попадают в снимки экрана.** Прежде чем снимок уйдёт к модели, поля паролей окна (UI Automation
   `IsPassword`) закрашиваются чёрным. Если их не удаётся найти или точно разместить на снимке (старое приложение,
   которое масштабирует Windows), снимок не делается вовсе.
-- **Быстрые команды без модели.** Сообщение вроде «вниз», «следующая вкладка», «обнови страницу», «сверни окно», «открой
+- **Быстрые команды без модели.** Сообщение вроде «прокрути вниз», «следующая вкладка», «обнови страницу», «сверни окно», «открой
   блокнот» или «нажми ctrl+s» выполняется за миллисекунды, без запроса к модели. На русском, узбекском и
   английском; только когда всё сообщение — такая команда, и только от вас (окно Dictator или ваш Telegram-бот,
-  голосовые тоже). Ответ на вопрос агента («вперёд», «обнови») командой не считается и уходит модели. Команда идёт
+  голосовые тоже). Ответ на вопрос агента («вперёд», «обнови», «вниз») командой не считается и уходит модели. Команда идёт
   в окно за Dictator. Правила **Разрешить / Спрашивать / Никогда** и подтверждения
   действуют как раньше; при включённом Lockdown команды не работают. Выключаются в том же разделе.
 

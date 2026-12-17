@@ -47,12 +47,12 @@ WINDOW_ACTIONS = {"minimize": "minimize", "maximize": "maximize"}      # action 
 PHRASES: dict[str, tuple[str, ...]] = {
     "page_down": (
         "scroll down", "page down", "scroll down please",
-        "pastga", "pastga aylantir", "pastga scroll", "pastga scroll qil", "scroll pastga", "skroll pastga", "pastga sur",
-        "вниз", "прокрути вниз", "листай вниз", "пролистай вниз", "прокрутить вниз", "скролл вниз"),
+        "pastga aylantir", "pastga scroll", "pastga scroll qil", "scroll pastga", "skroll pastga", "pastga sur",
+        "прокрути вниз", "листай вниз", "пролистай вниз", "прокрутить вниз", "скролл вниз"),
     "page_up": (
         "scroll up", "page up",
-        "yuqoriga", "tepaga", "yuqoriga aylantir", "scroll yuqoriga", "skroll yuqoriga", "tepaga sur", "yuqoriga sur",
-        "вверх", "прокрути вверх", "листай вверх", "пролистай вверх", "прокрутить вверх", "скролл вверх"),
+        "yuqoriga aylantir", "tepaga aylantir", "scroll yuqoriga", "skroll yuqoriga", "tepaga sur", "yuqoriga sur",
+        "прокрути вверх", "листай вверх", "пролистай вверх", "прокрутить вверх", "скролл вверх"),
     "top": (
         "scroll to top", "scroll to the top", "go to top", "go to the top", "to the top", "top of the page",
         "sahifa boshiga", "sahifaning boshiga",
@@ -242,7 +242,7 @@ class InstantCommands:
         """The window in front of all but Dictator's own, always-on-top and tool windows (and Telegram Desktop for a
         message from Telegram): the one the user works in."""
         driver = self.desktop.driver
-        windows = await driver.submit(lambda: [(w, _floating(int(w["hwnd"]))) for w in driver.windows()])
+        windows = await driver.submit(lambda: [(w, _floating(int(w["hwnd"]), w.get("rect"))) for w in driver.windows()])
         own = self.desktop.own_pid
         for w, floating in windows:
             if own in (w.get("pid"), w.get("owner_pid")) or w.get("minimized") or floating:
@@ -253,14 +253,22 @@ class InstantCommands:
         return None
 
 
-def _floating(hwnd: int) -> bool:
-    """An always-on-top or tool window: a picture-in-picture video, a pinned note, a mini player."""
+def _floating(hwnd: int, rect: list[int] | None = None) -> bool:
+    """A tool window, or a small always-on-top one: a picture-in-picture video, a pinned note, a mini player. A big
+    window the user pinned on top is where they work: it stays a target."""
     try:
         import ctypes
         user32 = ctypes.WinDLL("user32")
         user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_long
-        return bool(user32.GetWindowLongW(ctypes.c_void_p(hwnd), -20) & (0x8 | 0x80))  # GWL_EXSTYLE: TOPMOST|TOOL
-    except (OSError, AttributeError):
+        style = user32.GetWindowLongW(ctypes.c_void_p(hwnd), -20)                       # GWL_EXSTYLE
+        if style & 0x80:                                                                # WS_EX_TOOLWINDOW
+            return True
+        if not style & 0x8:                                                             # WS_EX_TOPMOST
+            return False
+        width, height = (rect or [0, 0, 0, 0])[2:4]
+        screen = user32.GetSystemMetrics(78) * user32.GetSystemMetrics(79)              # the virtual screen
+        return width * height * 4 < max(screen, 1)          # under a quarter of the screen
+    except (OSError, AttributeError, TypeError, ValueError):
         return False
 
 

@@ -16,8 +16,8 @@ from .conftest import FakeConfirm
     ("scroll down", Command("page_down")),
     ("Scroll down.", Command("page_down")),
     ("  please   scroll   down!  ", Command("page_down")),
-    ("Pastga", Command("page_down")),
-    ("iltimos, pastga", Command("page_down")),
+    ("Pastga aylantir", Command("page_down")),
+    ("iltimos, pastga aylantir", Command("page_down")),
     ("Прокрути вниз", Command("page_down")),
     ("scroll up", Command("page_up")),
     ("next tab", Command("next_tab")),
@@ -74,6 +74,7 @@ def test_whole_messages_that_are_instant_commands(text, command):
     # bare words that also answer the agent ("go ahead", "update it", "back to that", "see above", "elaborate")
     "вперёд", "oldinga", "oldinga o't", "forward", "yangila", "обнови", "назад", "back", "orqaga", "выше",
     "ниже", "разверни", "сверни", "boshiga", "oxiriga", "в конец", "приблизь",
+    "pastga", "вниз", "вверх", "yuqoriga", "tepaga",            # "where?" answers: up, down
 ])
 def test_everything_else_goes_to_the_model(text):
     assert parse(text) is None
@@ -222,7 +223,7 @@ def test_error_message_reads_the_envelope():
 async def test_always_on_top_and_tool_windows_are_not_the_target(monkeypatch):
     from dictator.winctl import instant as instant_module
     windows = [{"hwnd": 0x40, "pid": 5, "owner_pid": 5, "app": "Video", "exe": "player.exe"}, *WINDOWS]
-    monkeypatch.setattr(instant_module, "_floating", lambda hwnd: hwnd == 0x40)     # a picture-in-picture video
+    monkeypatch.setattr(instant_module, "_floating", lambda hwnd, rect: hwnd == 0x40)  # a picture-in-picture video
     cmd, driver = instant(Driver(windows), perms=allow())
     await cmd("me", "scroll down")
     assert driver.ran == [("press", ["pagedown"], "0x30")]
@@ -235,3 +236,32 @@ async def test_a_message_from_telegram_skips_telegram_desktop():
     await cmd(BOT_CHAT, "next tab")
     await cmd("local-1", "next tab")                        # typed in the app: Telegram Desktop is a real target
     assert driver.ran == [("press", ["ctrl+tab"], "0x30"), ("press", ["ctrl+tab"], "0x50")]
+
+
+def test_only_small_always_on_top_windows_float(monkeypatch):
+    import ctypes
+
+    from dictator.winctl import instant as instant_module
+
+    class User32:
+        style = 0x8                                      # WS_EX_TOPMOST
+
+        class GetWindowLongW:
+            argtypes = restype = None
+
+            def __call__(self, hwnd, index):
+                return User32.style
+
+        GetWindowLongW = GetWindowLongW()
+
+        @staticmethod
+        def GetSystemMetrics(index):
+            return {78: 1920, 79: 1080}[index]
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: User32(), raising=False)
+    assert instant_module._floating(1, [0, 0, 480, 270])            # a picture-in-picture video
+    assert not instant_module._floating(1, [0, 0, 1600, 900])       # the window the user pinned and works in
+    User32.style = 0x80                                              # a tool window, any size
+    assert instant_module._floating(1, [0, 0, 1600, 900])
+    User32.style = 0
+    assert not instant_module._floating(1, [0, 0, 300, 200])

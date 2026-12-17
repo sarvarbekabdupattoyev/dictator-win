@@ -683,9 +683,16 @@ class UIADriver:
         else:
             win = self._target_windows(parsed)[0]
             hwnd, title = win["hwnd"], win["title"]
+        asked: list[bool] = []
+
+        def hide() -> list[tuple[int, int, int, int]]:     # a lazy tree is asked twice on the first look only
+            rects = password_rects(hwnd, retry=not asked)
+            asked.append(True)
+            return rects
+
         with _physical_pixels():         # the picture, the window and UIA's rectangles in the same pixels
             try:
-                width, height, png, masked = capture_window(hwnd, hide=lambda: password_rects(hwnd))
+                width, height, png, masked = capture_window(hwnd, hide=hide)
             except OSError as e:
                 raise DesktopError(f"no screenshot: {e}", retry="safe") from None
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -1149,14 +1156,14 @@ SCREENSHOT_SCALED = ("no screenshot: Windows scales this window (the app isn't D
 _LAZY_TREES = ("Chrome_WidgetWin_1", "MozillaWindowClass")
 
 
-def password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
+def password_rects(hwnd: int, *, retry: bool = True) -> list[tuple[int, int, int, int]]:
     """Screen rectangles of every password field in a window (UIA IsPassword). Raises DesktopError when UI Automation
     can't tell, or when the fields can't be placed on the picture: then no picture may be taken."""
     import win32gui  # type: ignore[import-not-found]
 
     from .capture import scaled_by_windows
     rects = _find_password_rects(hwnd)
-    if not rects and win32gui.GetClassName(hwnd) in _LAZY_TREES:
+    if not rects and retry and win32gui.GetClassName(hwnd) in _LAZY_TREES:
         time.sleep(0.2)
         rects = _find_password_rects(hwnd)
     if rects and scaled_by_windows(hwnd):

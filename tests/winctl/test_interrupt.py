@@ -395,9 +395,12 @@ async def test_a_background_script_is_stopped_by_esc_twice_but_never_paused():
 
 def test_slow_cursor_drift_does_not_add_up():
     a = Arbiter(move_px=24)
-    for k in range(20):                                     # 5 px every two seconds
-        assert a.moved(5, 0, k * 2.0) is None
-    assert a.moved(20, 0, 41.0) is None and a.moved(10, 0, 41.5) == Verdict("takeover", "mouse")
+    for k in range(200):                                    # 1 px jitter every half second, for 100 s
+        assert a.moved(1, 0, k * 0.5) is None
+    assert a.moved(5, 0, 200.0) is None
+    for k in range(40):                                     # 5 px every two seconds
+        assert a.moved(5, 0, 300 + k * 2.0) is None
+    assert a.moved(20, 0, 400.0) is None and a.moved(10, 0, 400.5) == Verdict("takeover", "mouse")
 
 
 async def test_the_watch_threads_verdicts_reach_the_loop():
@@ -471,3 +474,37 @@ def test_a_command_the_helper_broke_off_reports_the_halt():
         _halting(lambda: next(reasons), typing)
     except DesktopError as e:
         assert str(e) == PAUSED
+
+
+async def test_the_mouse_on_its_way_to_an_approval_is_not_a_takeover_but_keys_elsewhere_are():
+    i, _clock, _s, paused = interrupts()
+    seen = []
+
+    async def confirm(request):
+        i.verdict(Verdict("takeover", "mouse"))      # crossing the agent's app on the way to Allow
+        seen.append(i.halted("chat:a", 1.0))
+        i.verdict(Verdict("takeover", "key"))        # typing into another app meanwhile: a real takeover
+        seen.append(i.halted("chat:a", 1.0))
+        return "approved"
+
+    with i.acting("chat:a", 1.0):
+        await i.quiet(confirm)(object())
+    assert seen == [None, PAUSED]
+    i.close()
+
+
+async def test_a_script_approved_after_the_run_was_paused_does_not_run():
+    from dictator.winctl.powershell import PowerShellError, PowerShellTool
+    ran = []
+
+    async def runner(script, timeout):
+        ran.append(script)
+        return {"exit_code": 0}
+
+    perms = WindowsPermissions()
+    perms.scripts["run_powershell"] = "confirm"
+    tool = PowerShellTool(permissions=lambda: perms, confirm=FakeConfirm(), runner=runner, elevated=lambda: False)
+    with pytest.raises(PowerShellError) as e:
+        await tool.call({"script": "Get-Date"}, chat="c", halted=lambda: PAUSED)
+    assert str(e.value) == PAUSED and ran == []
+    assert await tool.call({"script": "Get-Date"}, chat="c", halted=lambda: None) == {"exit_code": 0}
