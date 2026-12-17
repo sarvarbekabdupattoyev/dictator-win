@@ -141,8 +141,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The action puts VULKAN_SDK into the job's environment itself (its step output of that name is empty).
       - name: Vulkan SDK 1.4.335.0 (its glslc compiles whisper.cpp 1.8.3's shaders; newer SPIR-V tools refuse some)
-        id: vulkan
         uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
         with:
           vulkan_version: 1.4.335.0
@@ -152,23 +152,15 @@ jobs:
         run: rustup toolchain install
 
       - name: Clippy (gpu-vulkan)
-        env:
-          VULKAN_SDK: ${{ steps.vulkan.outputs.VULKAN_SDK }}
         run: cargo clippy --locked --all-targets --features gpu-vulkan -- -D warnings
 
       - name: Unit tests (gpu-vulkan)
-        env:
-          VULKAN_SDK: ${{ steps.vulkan.outputs.VULKAN_SDK }}
         run: cargo test --locked --features gpu-vulkan --lib
 
       - name: Release build (gpu-vulkan)
-        env:
-          VULKAN_SDK: ${{ steps.vulkan.outputs.VULKAN_SDK }}
         run: cargo build --locked --release --features gpu-vulkan
 
       - name: The release exe needs no C runtime DLL
-        env:
-          VULKAN_SDK: ${{ steps.vulkan.outputs.VULKAN_SDK }}
         run: cargo test --locked --release --features gpu-vulkan --test runtime_deps
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

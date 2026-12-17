@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import struct
+import sys
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -85,11 +86,28 @@ class StubHelper:
 
 
 def place(root: Path, *models: ggml_models.GgmlModel) -> None:
-    """Fake model files of the pinned sizes (sparse), as `present()` sees them."""
+    """Fake model files of the pinned sizes, as `present()` sees them."""
     root.mkdir(parents=True, exist_ok=True)
     for m in models:
         with (root / m.file).open("wb") as f:
-            f.truncate(m.size)
+            _set_size(f, m.size)
+
+
+def _set_size(f, size: int) -> None:
+    """Python's truncate() writes the zeros out on Windows (1.6 GB for large-v3-turbo: seconds on a slow disk);
+    SetEndOfFile only moves the end."""
+    if sys.platform != "win32":
+        f.truncate(size)
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetEndOfFile.argtypes = [wintypes.HANDLE]
+    handle = msvcrt.get_osfhandle(f.fileno())
+    if not (kernel32.SetFilePointerEx(handle, size, None, 0) and kernel32.SetEndOfFile(handle)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 @pytest.fixture
