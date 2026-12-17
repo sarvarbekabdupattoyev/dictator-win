@@ -24,3 +24,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 GGML_NATIVE = "OFF"
 CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
 CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+# - Optimized whisper.cpp, said outright. On MSVC the cmake crate writes CMAKE_<LANG>_FLAGS_<build type> itself to
+#   pass /MT, from the Rust compiler flags with every -O taken out ("let cmake deal with optimization"), which
+#   replaces CMake's own "/O2 /Ob2 /DNDEBUG": the first MSVC build loaded the tiny model in 68 s instead of under
+#   a second. A value given here is left alone by the crate. Spelled so that cl and gcc both take it.
+CMAKE_C_FLAGS_RELEASE = "-O2 -DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "-O2 -DNDEBUG"
