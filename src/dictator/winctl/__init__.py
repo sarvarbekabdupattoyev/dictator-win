@@ -15,6 +15,7 @@ from . import l10n, login, toast
 from .backends import WindowsScriptBackend
 from .desktop import AppGate, DesktopControl
 from .files import FileGate
+from .instant import InstantCommands
 from .interrupt import Interrupts
 from .keepawake import KeepAwake
 from .mcp_servers import MCPServers
@@ -130,6 +131,8 @@ def install(harness: Harness) -> WinCtl:
                     macmcp=macmcp, interrupts=interrupts)
     harness.components["winctl"] = winctl
     harness.components["pc_files"] = gate          # contracts.PCFiles: PC files a Telegram send_file may stream
+    harness.components["instant_commands"] = InstantCommands(
+        desktop=desktop, permissions=store.load, lockdown=lambda: bool(harness.config.lockdown), log=log)
 
     from . import chrome
 

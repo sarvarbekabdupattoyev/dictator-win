@@ -864,7 +864,8 @@ class TelegramBotRunner:
                     kwargs["audio"] = audio
                 if own:
                     kwargs["own"] = own
-                async for line in turns.message(BOT_CHAT, text, **kwargs):
+                # the owner's own words (typed or spoken) in their bot chat: instant commands may run
+                async for line in turns.message(BOT_CHAT, text, instant=True, **kwargs):
                     if not isinstance(line, dict):
                         continue
                     lines.append(line)

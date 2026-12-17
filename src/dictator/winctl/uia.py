@@ -1341,7 +1341,8 @@ def resolve_launch_target(target: str, *, which: Callable[..., str | None] | Non
 _VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "cmd": 0x5B, "enter": 0x0D,
        "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08, "delete": 0x2E,
        "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "up": 0x26,
-       "down": 0x28, "left": 0x25, "right": 0x27, "apps": 0x5D, "menu": 0x5D, "printscreen": 0x2C}
+       "down": 0x28, "left": 0x25, "right": 0x27, "apps": 0x5D, "menu": 0x5D, "printscreen": 0x2C,
+       "plus": 0xBB, "equals": 0xBB, "minus": 0xBD}     # the =/+ and -/_ keys (VK_OEM_PLUS, VK_OEM_MINUS)
 _VK.update({f"f{i}": 0x6F + i for i in range(1, 25)})
 _MODIFIERS = {0x11, 0x10, 0x12, 0x5B}
 # Chords that reach the secure desktop or the shell's lock/sign-out paths, or open something that starts programs

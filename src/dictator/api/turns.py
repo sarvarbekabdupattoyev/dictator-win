@@ -132,7 +132,7 @@ class Turns:
     # ------------------------------------------------------------------ TurnService
     async def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                       audio: bytes | None = None, own: str | None = None, agent: str | None = None,
-                      plan: bool = False, temporary: bool = False) -> AsyncIterator[TurnLine]:
+                      plan: bool = False, temporary: bool = False, instant: bool = False) -> AsyncIterator[TurnLine]:
         turn = f"t{int(time.time())}-{next(_turn_ids)}"
         yield {"turn": turn}
         text = text or ""
@@ -173,6 +173,20 @@ class Turns:
 
         if not temporary:
             self.history.append(chat, "user", own or text)
+
+        # Instant commands: "scroll down", "next tab", "open Notepad" done without the model (winctl/instant.py).
+        quick = self.h.components.get("instant_commands")
+        if quick and instant and not files and not plan and not agent:
+            try:
+                direct = await quick(chat, text)
+            except Exception as e:
+                self.h.log("instant", f"failed: {type(e).__name__}: {e}")
+                direct = None
+            if direct and direct.get("reply"):
+                if not temporary:
+                    self.history.append(chat, "assistant", direct["reply"])
+                yield {"reply": direct["reply"], "direct": True}
+                return
 
         # Fast path: simple Telegram reads answered without the model.
         fast = self.h.components.get("fast_path")

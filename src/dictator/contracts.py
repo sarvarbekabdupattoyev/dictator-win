@@ -245,7 +245,10 @@ TurnLine = dict[str, Any]   # one NDJSON line: {"delta":..}, {"progress":..}, {"
 class TurnService(Protocol):
     def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                 audio: bytes | None = None, own: str | None = None, agent: str | None = None,
-                plan: bool = False, temporary: bool = False) -> AsyncIterator[TurnLine]: ...
+                plan: bool = False, temporary: bool = False, instant: bool = False) -> AsyncIterator[TurnLine]:
+        """`instant`: `text` is the user's own words (the app's chat, their own bot chat), so a whole-message
+        instant command ("scroll down", "next tab", "open Notepad") may run without the model."""
+        ...
 
     async def cancel(self, chat: str, agent: str | None = None) -> bool: ...
 

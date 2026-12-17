@@ -156,6 +156,25 @@ async def test_fast_path_answers_without_agent(setup):
     assert lines[-1]["reply"] == "3 ta o'qilmagan" and not fake.requests
 
 
+async def test_instant_commands_run_only_for_the_users_own_words(setup):
+    h, turns, fake = setup
+    seen = []
+
+    async def instant(chat, text):
+        seen.append((chat, text))
+        return {"reply": "✓ Scrolled down — Browser"} if text == "scroll down" else None
+
+    h.components["instant_commands"] = instant
+    lines = await collect(turns.message("c", "scroll down", instant=True))
+    assert lines[-1] == {"reply": "✓ Scrolled down — Browser", "direct": True} and not fake.requests
+    assert [m["text"] for m in turns.history.messages("c")][-2:] == ["scroll down", "✓ Scrolled down — Browser"]
+    await collect(turns.message("c", "scroll down"))                    # automations, other chats: the model
+    await collect(turns.message("c", "scroll down", instant=True, agent="helper"))
+    assert len(fake.requests) == 2 and seen == [("c", "scroll down")]
+    await collect(turns.message("c", "what's new?", instant=True))     # no command: the model
+    assert len(fake.requests) == 3
+
+
 async def test_cancel_stops_run(setup):
     h, turns, fake = setup
     fake.reply = "a" * 3 + "b" * 3
