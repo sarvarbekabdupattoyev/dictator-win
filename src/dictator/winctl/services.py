@@ -92,7 +92,8 @@ class MacService:
             if halt:
                 return ToolResult(ok=False, error=halt)
             try:
-                result = await self._acting(ctx, self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted))
+                result = await self._acting(ctx, self.powershell.call(args, chat=ctx.chat, tainted=ctx.tainted),
+                                            screen=False)
             except PowerShellError as e:
                 self.log(f"run_powershell ← {e}")
                 return ToolResult(ok=False, error=str(e))
@@ -133,11 +134,11 @@ class MacService:
     def _halted(self, ctx: ToolContext) -> str | None:
         return self.interrupts.halted(_key(ctx), ctx.run_started) if self.interrupts is not None else None
 
-    async def _acting(self, ctx: ToolContext, coro: Awaitable[Any]) -> Any:
+    async def _acting(self, ctx: ToolContext, coro: Awaitable[Any], *, screen: bool = True) -> Any:
         """Run `coro` as the run's PC work: the input watch is armed and Esc twice cancels it."""
         if self.interrupts is None:
             return await coro
-        with self.interrupts.acting(_key(ctx), ctx.run_started):
+        with self.interrupts.acting(_key(ctx), ctx.run_started, screen=screen):
             task = asyncio.ensure_future(coro)
             self.interrupts.track(_key(ctx), task)
             return await task

@@ -21,6 +21,7 @@ from .history import ChatHistory
 from .uploads import FileUploadStore, UploadLimit
 
 NO_REPLY = "NO_REPLY"
+ASKED_FOR = 30 * 60      # seconds an agent question is still waiting for its answer (no instant commands)
 _turn_ids = itertools.count(1)
 
 PLAN_WRAPPER = (
@@ -129,6 +130,14 @@ class Turns:
                 self.h.log("voice", f"{t.name} failed: {e}")
         return "", ""
 
+    def _asked(self, chat: str) -> bool:
+        """The agent's last reply in this chat, from the last ASKED_FOR minutes, ends with a question."""
+        for entry in reversed(self.history.messages(chat)[-4:]):
+            if entry.get("role") == "assistant":
+                recent = time.time() - float(entry.get("at") or 0) < ASKED_FOR
+                return recent and str(entry.get("text") or "").rstrip().rstrip(" *_)»\"'").endswith(("?", "？"))
+        return False
+
     # ------------------------------------------------------------------ TurnService
     async def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                       audio: bytes | None = None, own: str | None = None, agent: str | None = None,
@@ -171,12 +180,14 @@ class Turns:
         if stripped.startswith("/plan "):
             plan, text = True, stripped[6:]
 
+        answering = instant and self._asked(chat)
         if not temporary:
             self.history.append(chat, "user", own or text)
 
         # Instant commands: "scroll down", "next tab", "open Notepad" done without the model (winctl/instant.py).
+        # An answer to a question the agent just asked is the model's, whatever it looks like.
         quick = self.h.components.get("instant_commands")
-        if quick and instant and not files and not plan and not agent:
+        if quick and instant and not answering and not files and not plan and not agent:
             try:
                 direct = await quick(chat, text)
             except Exception as e:

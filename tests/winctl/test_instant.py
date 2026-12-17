@@ -30,7 +30,9 @@ from .conftest import FakeConfirm
     ("close tab", Command("close_tab")),
     ("zoom in", Command("zoom_in")),
     ("go back", Command("back")),
-    ("вперёд", Command("forward")),
+    ("go forward", Command("forward")),
+    ("sahifani yangila", Command("refresh")),
+    ("обнови страницу", Command("refresh")),
     ("refresh", Command("refresh")),
     ("minimize", Command("minimize")),
     ("Oynani yigʻ", Command("minimize")),
@@ -69,6 +71,9 @@ def test_whole_messages_that_are_instant_commands(text, command):
     "open 1234",
     "",
     "pastga tushib, jami summani top",
+    # bare words that also answer the agent ("go ahead", "update it", "back to that", "see above", "elaborate")
+    "вперёд", "oldinga", "oldinga o't", "forward", "yangila", "обнови", "назад", "back", "orqaga", "выше",
+    "ниже", "разверни", "сверни", "boshiga", "oxiriga", "в конец", "приблизь",
 ])
 def test_everything_else_goes_to_the_model(text):
     assert parse(text) is None
@@ -212,3 +217,21 @@ def test_error_message_reads_the_envelope():
     from dictator.winctl.instant import _error_message
     assert _error_message(json.dumps({"ok": False, "error": {"message": "nope"}})) == "nope"
     assert _error_message("plain") == "plain"
+
+
+async def test_always_on_top_and_tool_windows_are_not_the_target(monkeypatch):
+    from dictator.winctl import instant as instant_module
+    windows = [{"hwnd": 0x40, "pid": 5, "owner_pid": 5, "app": "Video", "exe": "player.exe"}, *WINDOWS]
+    monkeypatch.setattr(instant_module, "_floating", lambda hwnd: hwnd == 0x40)     # a picture-in-picture video
+    cmd, driver = instant(Driver(windows), perms=allow())
+    await cmd("me", "scroll down")
+    assert driver.ran == [("press", ["pagedown"], "0x30")]
+
+
+async def test_a_message_from_telegram_skips_telegram_desktop():
+    from dictator.contracts import BOT_CHAT
+    windows = [{"hwnd": 0x50, "pid": 6, "owner_pid": 6, "app": "Telegram", "exe": "telegram.exe"}, *WINDOWS]
+    cmd, driver = instant(Driver(windows), perms=allow())
+    await cmd(BOT_CHAT, "next tab")
+    await cmd("local-1", "next tab")                        # typed in the app: Telegram Desktop is a real target
+    assert driver.ran == [("press", ["ctrl+tab"], "0x30"), ("press", ["ctrl+tab"], "0x50")]

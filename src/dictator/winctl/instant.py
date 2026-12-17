@@ -4,14 +4,17 @@ A whole message that is one of these runs in milliseconds instead of a model rou
 model requests in our measurements). The idea comes from Freefall's instant command grammar (MIT).
 
 - Only the whole message counts, in Uzbek, English or Russian, so "open the report I sent yesterday" or "scroll down
-  and find the total" still go to the model. Anything not recognised goes to the model.
+  and find the total" still go to the model. Anything not recognised goes to the model. Phrases are commands with
+  an object ("scroll down", "sahifani yangila"), never bare words that also answer a question ("вперёд", "yangila",
+  "назад"); and a message answering a question the agent just asked always goes to the model (`api/turns.py`).
 - Only the user's own words: the app's chat, the user's own Telegram bot chat and voice notes there (TurnService
   `message(instant=True)`). Never text from automations, other people or the model.
 - Everything goes through DesktopControl like the agent's own actions, so the Allow / Ask / Never rules, the per-app
   approval, the refusals (terminals, the Run dialog, elevated windows), the pinned target and the send guard all
   hold. Off when Windows control is off, the operate rule is Never, Lockdown is on, or the user switched instant
   commands off (Settings › Windows).
-- Keys go to the window in front of everything but Dictator's own windows: the one the user looks at behind the chat.
+- Keys go to the window in front of everything but Dictator's own windows, always-on-top and tool windows (a video
+  picture-in-picture, a pinned note) and, for a message from Telegram, Telegram Desktop: the one the user works in.
 - `open X`: X is an app name of at most three words; when Windows has no such app the message goes to the model.
 """
 from __future__ import annotations
@@ -23,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..contracts import BOT_CHAT
 from . import l10n
 from .desktop import DesktopControl, DesktopError
 from .policy import WindowsPermissions
@@ -42,25 +46,22 @@ WINDOW_ACTIONS = {"minimize": "minimize", "maximize": "maximize"}      # action 
 # Whole messages (after normalize()) -> action.
 PHRASES: dict[str, tuple[str, ...]] = {
     "page_down": (
-        "scroll down", "page down", "scroll", "scroll down please",
-        "pastga", "pastga tushir", "pastga aylantir", "pastga scroll", "pastga scroll qil", "pastga tush",
-        "scroll pastga", "skroll pastga", "pastroq", "pastga sur",
-        "вниз", "прокрути вниз", "листай вниз", "пролистай вниз", "прокрутить вниз", "ниже", "скролл вниз",
-        "прокрути"),
+        "scroll down", "page down", "scroll down please",
+        "pastga", "pastga aylantir", "pastga scroll", "pastga scroll qil", "scroll pastga", "skroll pastga", "pastga sur",
+        "вниз", "прокрути вниз", "листай вниз", "пролистай вниз", "прокрутить вниз", "скролл вниз"),
     "page_up": (
         "scroll up", "page up",
-        "yuqoriga", "tepaga", "yuqoriga chiq", "yuqoriga aylantir", "tepaga chiq", "scroll yuqoriga",
-        "skroll yuqoriga", "yuqoriroq", "tepaga sur", "yuqoriga sur",
-        "вверх", "прокрути вверх", "листай вверх", "пролистай вверх", "прокрутить вверх", "выше", "скролл вверх"),
+        "yuqoriga", "tepaga", "yuqoriga aylantir", "scroll yuqoriga", "skroll yuqoriga", "tepaga sur", "yuqoriga sur",
+        "вверх", "прокрути вверх", "листай вверх", "пролистай вверх", "прокрутить вверх", "скролл вверх"),
     "top": (
         "scroll to top", "scroll to the top", "go to top", "go to the top", "to the top", "top of the page",
-        "eng tepaga", "eng yuqoriga", "boshiga", "boshiga qayt", "sahifa boshiga",
-        "в начало", "наверх", "в самый верх", "к началу"),
+        "sahifa boshiga", "sahifaning boshiga",
+        "в начало страницы", "к началу страницы"),
     "bottom": (
         "scroll to bottom", "scroll to the bottom", "go to bottom", "go to the bottom", "to the bottom",
         "bottom of the page",
-        "eng pastga", "oxiriga", "sahifa oxiriga",
-        "в конец", "в самый низ", "к концу"),
+        "sahifa oxiriga", "sahifaning oxiriga",
+        "в конец страницы", "к концу страницы"),
     "next_tab": (
         "next tab", "switch tab",
         "keyingi tab", "keyingi tabga", "keyingi tabga o't", "keyingi vkladka", "keyingi vkladkaga",
@@ -83,36 +84,36 @@ PHRASES: dict[str, tuple[str, ...]] = {
         "верни вкладку", "открой закрытую вкладку"),
     "zoom_in": (
         "zoom in",
-        "yaqinlashtir", "masshtabni oshir",
-        "приблизь", "увеличь масштаб"),
+        "masshtabni oshir", "masshtabni kattalashtir",
+        "увеличь масштаб"),
     "zoom_out": (
         "zoom out",
-        "uzoqlashtir", "masshtabni kamaytir",
-        "отдали", "уменьши масштаб"),
+        "masshtabni kamaytir", "masshtabni kichraytir",
+        "уменьши масштаб"),
     "zoom_reset": (
         "reset zoom", "zoom reset", "actual size",
         "masshtabni tikla", "asl o'lcham",
         "сбрось масштаб", "обычный масштаб"),
     "back": (
-        "go back", "back",
-        "orqaga", "orqaga qayt", "ortga",
-        "назад"),
+        "go back", "go back a page", "previous page",
+        "oldingi sahifa", "oldingi sahifaga", "oldingi sahifaga qayt",
+        "предыдущая страница", "на предыдущую страницу"),
     "forward": (
-        "go forward", "forward",
-        "oldinga", "oldinga o't",
-        "вперед"),
+        "go forward", "go forward a page",
+        "sahifada oldinga",
+        "страница вперед"),
     "refresh": (
         "refresh", "reload", "refresh page", "reload page", "refresh the page", "reload the page",
-        "yangila", "yangilash", "sahifani yangila", "qayta yukla",
-        "обнови", "обновить", "обнови страницу", "перезагрузи страницу"),
+        "sahifani yangila", "sahifani qayta yukla",
+        "обнови страницу", "обновить страницу", "перезагрузи страницу"),
     "minimize": (
         "minimize", "minimise", "minimize window", "minimise window", "minimize the window", "minimize it",
         "oynani yig'", "oynani yashir", "oynani kichraytir",
-        "сверни", "сверни окно", "свернуть окно"),
+        "сверни окно", "свернуть окно"),
     "maximize": (
         "maximize", "maximise", "maximize window", "maximise window", "maximize the window",
         "oynani kattalashtir", "oynani yoy",
-        "разверни", "разверни окно", "развернуть окно"),
+        "разверни окно", "развернуть окно"),
 }
 _BY_PHRASE = {phrase: action for action, phrases in PHRASES.items() for phrase in phrases}
 
@@ -133,6 +134,9 @@ _NOT_AN_APP = {"the", "my", "a", "an", "this", "that", "these", "those", "new", 
                "это", "эту", "этот", "мой", "мою", "мои", "файл", "папку", "документ", "сайт", "ссылку", "окно",
                "письмо", "фото", "вчера", "сегодня", "настройки"}
 _APP_NAME = re.compile(r"^[\w][\w .\-]{0,39}$")
+# Telegram Desktop and its forks: a message from Telegram on this PC leaves them in front, but it is about the window
+# behind them.
+_TELEGRAM_APPS = {"telegram.exe", "ayugram.exe", "kotatogram.exe", "64gram.exe", "materialgram.exe"}
 
 
 @dataclass(frozen=True)
@@ -215,7 +219,7 @@ class InstantCommands:
             step: dict[str, Any] = {"command": "launch", "args": [command.value]}
             app = command.value
         else:
-            window = await self._window_behind()
+            window = await self._window_behind(from_telegram=chat == BOT_CHAT)
             if window is None:
                 return {"reply": l10n.tr("instant.no_window")}
             app = str(window.get("app") or window.get("exe") or "")
@@ -230,20 +234,34 @@ class InstantCommands:
             message = _error_message(text_out)
             if command.action == "launch" and message.startswith("no app named"):
                 return None             # not an app Windows knows: maybe "open" meant something else
-            return {"reply": l10n.tr("instant.failed", reason=message)}
+            return {"reply": l10n.tr("instant.failed", reason=_for_the_user(message))}
         what = l10n.tr(f"instant.{command.action}", chord=command.value, app=app)
         return {"reply": l10n.tr("instant.done", what=what, app=app) if command.action != "launch" else what}
 
-    async def _window_behind(self) -> dict[str, Any] | None:
-        """The window in front of all but Dictator's own: the one behind the chat."""
+    async def _window_behind(self, *, from_telegram: bool = False) -> dict[str, Any] | None:
+        """The window in front of all but Dictator's own, always-on-top and tool windows (and Telegram Desktop for a
+        message from Telegram): the one the user works in."""
         driver = self.desktop.driver
-        windows = await driver.submit(lambda: driver.windows())
+        windows = await driver.submit(lambda: [(w, _floating(int(w["hwnd"]))) for w in driver.windows()])
         own = self.desktop.own_pid
-        for w in windows:
-            if own in (w.get("pid"), w.get("owner_pid")) or w.get("minimized"):
+        for w, floating in windows:
+            if own in (w.get("pid"), w.get("owner_pid")) or w.get("minimized") or floating:
+                continue
+            if from_telegram and str(w.get("exe") or "").lower() in _TELEGRAM_APPS:
                 continue
             return w
         return None
+
+
+def _floating(hwnd: int) -> bool:
+    """An always-on-top or tool window: a picture-in-picture video, a pinned note, a mini player."""
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL("user32")
+        user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_long
+        return bool(user32.GetWindowLongW(ctypes.c_void_p(hwnd), -20) & (0x8 | 0x80))  # GWL_EXSTYLE: TOPMOST|TOOL
+    except (OSError, AttributeError):
+        return False
 
 
 def _error_message(text: str) -> str:
@@ -251,3 +269,8 @@ def _error_message(text: str) -> str:
         return str(json.loads(text)["error"]["message"])
     except (ValueError, KeyError, TypeError):
         return text
+
+
+def _for_the_user(message: str) -> str:
+    """What went wrong, without the advice written for the model ("...; snapshot and try again")."""
+    return message.split(";")[0].split(". Use ")[0].strip().rstrip(".")

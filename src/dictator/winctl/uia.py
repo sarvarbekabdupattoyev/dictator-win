@@ -1143,17 +1143,36 @@ _P = _PropIds()
 
 SCREENSHOT_BLIND = ("no screenshot: UI Automation could not say where this window's password fields are, and a "
                     "picture is only taken when they can be blacked out. Read the window with snapshot instead.")
+SCREENSHOT_SCALED = ("no screenshot: Windows scales this window (the app isn't DPI aware), so its password fields "
+                     "can't be blacked out exactly. Read the window with snapshot instead.")
+# Windows whose accessibility tree is built on the first question: an empty answer is asked once more.
+_LAZY_TREES = ("Chrome_WidgetWin_1", "MozillaWindowClass")
 
 
 def password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
     """Screen rectangles of every password field in a window (UIA IsPassword). Raises DesktopError when UI Automation
-    can't tell: then no picture may be taken."""
+    can't tell, or when the fields can't be placed on the picture: then no picture may be taken."""
+    import win32gui  # type: ignore[import-not-found]
+
+    from .capture import scaled_by_windows
+    rects = _find_password_rects(hwnd)
+    if not rects and win32gui.GetClassName(hwnd) in _LAZY_TREES:
+        time.sleep(0.2)
+        rects = _find_password_rects(hwnd)
+    if rects and scaled_by_windows(hwnd):
+        raise DesktopError(SCREENSHOT_SCALED, retry="no")
+    return rects
+
+
+def _find_password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
     import uiautomation as auto
     try:
         ia = auto.uiautomation._AutomationClient.instance().IUIAutomation
         found = ia.ElementFromHandle(hwnd).FindAll(4, ia.CreatePropertyCondition(_P["IsPassword"], True))
+        if found is None:
+            raise OSError("FindAll gave no answer")
         rects = []
-        for i in range(found.Length if found is not None else 0):
+        for i in range(found.Length):
             r = found.GetElement(i).CurrentBoundingRectangle
             rects.append((int(r.left), int(r.top), int(r.right), int(r.bottom)))
         return rects
@@ -1165,7 +1184,7 @@ def password_rects(hwnd: int) -> list[tuple[int, int, int, int]]:
 def _physical_pixels():
     """This thread per-monitor DPI aware while it lasts, so GetWindowRect, PrintWindow and UIA agree on pixels."""
     import ctypes
-    user32 = ctypes.windll.user32
+    user32 = ctypes.WinDLL("user32")             # its own prototypes: the shared windll ones stay untouched
     user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
     user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
     old = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # PER_MONITOR_AWARE_V2

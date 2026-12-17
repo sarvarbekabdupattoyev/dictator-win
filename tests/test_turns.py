@@ -175,6 +175,28 @@ async def test_instant_commands_run_only_for_the_users_own_words(setup):
     assert len(fake.requests) == 3
 
 
+async def test_an_answer_to_the_agents_question_is_never_an_instant_command(setup):
+    h, turns, fake = setup
+    seen = []
+
+    async def instant(chat, text):
+        seen.append(text)
+        return {"reply": "✓ done"}
+
+    h.components["instant_commands"] = instant
+    turns.history.append("q", "assistant", "Shall I send the email to the team?")
+    await collect(turns.message("q", "scroll down", instant=True))     # it answers the question: the model
+    assert seen == [] and len(fake.requests) == 1
+    turns.history.append("q", "assistant", "Sent.")
+    await collect(turns.message("q", "scroll down", instant=True))
+    assert seen == ["scroll down"]
+    old = turns.history.append("q", "assistant", "Anything else?")
+    old["at"] -= 3600
+    turns.history._store("q").update(lambda items: [*items[:-1], old])    # an hour-old question is not waiting
+    await collect(turns.message("q", "scroll down", instant=True))
+    assert seen == ["scroll down", "scroll down"]
+
+
 async def test_cancel_stops_run(setup):
     h, turns, fake = setup
     fake.reply = "a" * 3 + "b" * 3

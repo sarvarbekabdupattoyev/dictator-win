@@ -25,6 +25,8 @@ Automation actions instead (click, set-value, type into a value field, select, t
 PowerShell and files";
 const FRONT_CHANGED: &str = "the window in front changed, so the rest of the keys weren't sent; snapshot and try again";
 const SECURE_CAME_UP: &str = "a secure screen (UAC or the lock screen) came up, so keys weren't sent";
+const HALTED: &str = "the user took the PC back (Esc twice, or their own mouse or keys), so the rest of the keys \
+                      weren't sent";
 const NOT_FRONT: &str = "Windows didn't let Dictator bring that window to the front, so keys weren't sent; ask the \
 user to click the window once";
 const NOTIFICATIONS: &str = "Windows lets only packaged apps read or dismiss notifications, and Dictator doesn't send \
@@ -100,6 +102,7 @@ fn guarded_failure(e: Guarded<Fail>) -> Fail {
 struct Guard {
     hwnd: HWND,
     owner: u32,
+    halts: u64,
 }
 
 impl Guard {
@@ -108,10 +111,14 @@ impl Guard {
         Self {
             hwnd,
             owner: owner.unwrap_or_else(|| window_pid(hwnd)),
+            halts: crate::input::halts(),
         }
     }
 
     fn check(&self) -> Res<()> {
+        if crate::input::halts() != self.halts {
+            return Err(Fail::safe(HALTED));
+        }
         // SAFETY: no arguments.
         let front = unsafe { GetForegroundWindow() };
         if front != self.hwnd || window_pid(front) != self.owner {
@@ -766,6 +773,17 @@ fn is_open(p: &IUIAutomationExpandCollapsePattern) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_halt_stops_a_guarded_send_that_began_before_it() {
+        let guard = Guard::new(0, Some(0));
+        crate::input::halt();
+        let refused = guard.check().unwrap_err();
+        assert!(refused.message.contains("took the PC back"), "{}", refused.message);
+        // a send that begins after the halt is not stopped by it (its own window checks still apply)
+        let later = Guard::new(0, Some(0)).check().err();
+        assert!(later.is_none_or(|f| !f.message.contains("took the PC back")));
+    }
 
     #[test]
     fn text_comes_from_stdin_then_the_text_flag_then_the_words() {

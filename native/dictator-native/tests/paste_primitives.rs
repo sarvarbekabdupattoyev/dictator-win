@@ -117,6 +117,7 @@ fn the_hello_lists_the_paste_features_and_methods() {
         "input.text",
         "input.modifiers",
         "input.wait_modifiers",
+        "input.halt",
         "clipboard.sequence",
         "clipboard.capture",
         "clipboard.write",
@@ -186,6 +187,8 @@ fn window_and_clipboard_reads_answer() {
     assert!(held["held"].is_boolean() && held["risky"].is_boolean());
     let waited = helper.ok("input.wait_modifiers", &json!({"limit_ms": 50}));
     assert!(waited["released"].is_boolean());
+    let first = helper.ok("input.halt", &json!({}))["halts"].as_u64().unwrap();
+    assert_eq!(helper.ok("input.halt", &json!({}))["halts"].as_u64(), Some(first + 1));
 }
 
 #[test]

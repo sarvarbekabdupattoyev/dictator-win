@@ -146,9 +146,19 @@ def halt_check() -> None:
 
 
 def _halting(check: Halted | None, fn: Callable[[], Any]) -> Any:
+    """Run a driver command with `check` visible to halt_check(). Checked first too: an approval can take minutes,
+    and a run the user stopped or paused meanwhile must not act once it is approved. A command the halt broke off
+    (the helper's own send guard) reports the halt."""
     _halt.check = check
     try:
-        return fn()
+        halt_check()
+        try:
+            return fn()
+        except DesktopError:
+            reason = check() if check is not None else None
+            if reason:
+                raise DesktopError(reason) from None
+            raise
     finally:
         _halt.check = None
 

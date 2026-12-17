@@ -13,8 +13,10 @@ to take the PC back from an agent at once, without finding a Stop button.
 - Two Esc presses within STOP_WINDOW seconds: **stop**. Every run that used the PC in the armed window is
   cancelled (its turn ends as if Stop was pressed), a running PowerShell script is killed, and no further desktop
   or PowerShell call of that run is taken.
-- Any other key, a mouse button, or MOVE_PX of cursor travel: **takeover** (when the user's `pauseOnInput` switch
-  is on, the default). Not in Dictator's own windows: keys while one of them is in front and the mouse over one of
+- Any other key, a mouse button, or MOVE_PX of cursor travel within TRAVEL_WINDOW seconds: **takeover** (when the
+  user's `pauseOnInput` switch is on, the default), for runs that used desktop control: a run that only runs a
+  PowerShell script in the background is not using the screen, so the user may go on working (Esc twice still stops
+  it). Not in Dictator's own windows: keys while one of them is in front and the mouse over one of
   them are the user talking to Dictator (a new message, an approval, the Stop button), not taking the PC back; Esc
   twice still stops there. A held key's auto-repeat is one press. The runs that used the PC are paused: their next desktop or PowerShell call is refused with
   a message telling the model to stop and ask, and typing in progress stops before its next batch of keys. A pause
@@ -39,6 +41,8 @@ STOP_WINDOW = 1.0           # seconds between the two Esc presses
 MOVE_PX = 24                # cursor travel (pixels, summed) that counts as the user taking the mouse
 POLL = 0.03                 # seconds between mouse polls (and the hook thread's message pumping)
 ARM_GRACE = 20.0            # seconds the watch stays armed after the last PC call ended
+TRAVEL_WINDOW = 1.0         # cursor travel older than this is forgotten (slow drift and bumps don't add up)
+REHOOK = 10.0               # seconds between re-installing the hook: Windows silently drops one that was too slow
 UNKNOWN_RUN_PAUSE = 60.0    # a pause of a call with no run id (CLI, tests) ends after this long
 AFTER_ANSWER = 2.0          # the user's input this long after answering an approval is not a takeover
 AGENT_MARKER = 0x4147454E54     # "AGENT": winctl/uia.py AGENT_INPUT_MARKER, native input.rs AGENT_MARKER
@@ -68,11 +72,13 @@ class Arbiter:
         self.move_px = move_px
         self._esc_at: float | None = None
         self._travel = 0.0
+        self._moved_at: float | None = None
         self._held: set[int] = set()
 
     def reset(self) -> None:
         self._esc_at = None
         self._travel = 0.0
+        self._moved_at = None
         self._held.clear()
 
     def key(self, vk: int, extra: int, at: float, down: bool = True) -> Verdict | None:
@@ -101,7 +107,13 @@ class Arbiter:
         return Verdict("takeover", "mouse")
 
     def moved(self, dx: float, dy: float, at: float) -> Verdict | None:
-        self._travel += math.hypot(dx, dy)
+        step = math.hypot(dx, dy)
+        if not step:
+            return None
+        if self._moved_at is None or at - self._moved_at > TRAVEL_WINDOW:
+            self._travel = 0.0
+        self._moved_at = at
+        self._travel += step
         if self._travel >= self.move_px:
             self._travel = 0.0
             return Verdict("takeover", "mouse")
@@ -110,7 +122,8 @@ class Arbiter:
 
 class InputWatch:
     """The Windows side: a WH_KEYBOARD_LL hook and a mouse poll on one thread, running only between arm() and
-    disarm(). Verdicts go to `on_verdict` on that thread."""
+    disarm(). Verdicts go to `on_verdict` on that thread, which must return at once: while it runs the hook can't
+    answer, and Windows holds every key press on the PC until it does."""
 
     def __init__(self, on_verdict: Callable[[Verdict], None], log: Callable[[str], None] = lambda m: None,
                  own_pid: int | None = None):
@@ -118,7 +131,7 @@ class InputWatch:
         self.log = log
         self.own_pid = os.getpid() if own_pid is None else own_pid
         self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
+        self._stop: threading.Event | None = None      # one per thread: an old thread never sees a new one's
         self._lock = threading.Lock()
 
     @property
@@ -131,9 +144,9 @@ class InputWatch:
         with self._lock:
             if self.armed:
                 return
-            self._stop.clear()
-            started = threading.Event()
-            self._thread = threading.Thread(target=self._run, args=(started,), name="winctl-input-watch",
+            stop, started = threading.Event(), threading.Event()
+            self._stop = stop
+            self._thread = threading.Thread(target=self._run, args=(started, stop), name="winctl-input-watch",
                                             daemon=True)
             self._thread.start()
         started.wait(2.0)
@@ -141,11 +154,12 @@ class InputWatch:
     def disarm(self) -> None:
         with self._lock:
             thread, self._thread = self._thread, None
-            self._stop.set()
+            if self._stop is not None:
+                self._stop.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(2.0)
 
-    def _run(self, started: threading.Event) -> None:
+    def _run(self, started: threading.Event, stop: threading.Event) -> None:
         import ctypes
         from ctypes import wintypes
 
@@ -195,24 +209,36 @@ class InputWatch:
             return pid.value == self.own_pid
 
         callback = HOOKPROC(proc)
-        hook = user32.SetWindowsHookExW(13, callback, kernel32.GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
-        if not hook:
-            self.log(f"input watch: no keyboard hook (error {ctypes.get_last_error()}); mouse only")
+
+        def install() -> int:
+            handle = user32.SetWindowsHookExW(13, callback, kernel32.GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
+            if not handle:
+                self.log(f"input watch: no keyboard hook (error {ctypes.get_last_error()}); mouse only")
+            return handle or 0
+
+        hook = install()
+        hooked_at = time.monotonic()
         arbiter = Arbiter()
         point = wintypes.POINT()
         last: tuple[int, int] | None = None
         if user32.GetCursorPos(ctypes.byref(point)):
             last = (point.x, point.y)
         held = {vk for vk in _BUTTONS if user32.GetAsyncKeyState(vk) & 0x8000}   # already down: not a new press
+        clicked_us = -AFTER_ANSWER      # when the user last clicked in Dictator's own window (an approval, Send)
         started.set()
         msg = wintypes.MSG()
         try:
-            while not self._stop.is_set():
+            while not stop.is_set():
                 user32.MsgWaitForMultipleObjects(0, None, False, int(POLL * 1000), 0x04FF)    # QS_ALLINPUT
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):                  # PM_REMOVE
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
                 now = time.monotonic()
+                if now - hooked_at > REHOOK:   # a hook Windows dropped (it answered too slowly once) comes back
+                    fresh = install()           # the new one first: no gap without a hook
+                    if fresh and hook:
+                        user32.UnhookWindowsHookEx(hook)
+                    hook, hooked_at = fresh or hook, now
                 verdicts: list[Verdict | None] = []
                 typing_to_us = None
                 while True:
@@ -232,14 +258,18 @@ class InputWatch:
                         arbiter.key(vk, 0, now, False)
                 if user32.GetCursorPos(ctypes.byref(point)):
                     over_us = owned(user32.WindowFromPoint(point))
-                    if last is not None and not over_us:
-                        verdicts.append(arbiter.moved(point.x - last[0], point.y - last[1], now))
-                    last = (point.x, point.y)
                     for vk in _BUTTONS:
                         down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
-                        if down and vk not in held and not over_us:
-                            verdicts.append(arbiter.button(now))
+                        if down and vk not in held:
+                            if over_us:
+                                clicked_us = now
+                            else:
+                                verdicts.append(arbiter.button(now))
                         held = (held | {vk}) if down else (held - {vk})
+                    # the hand leaving a dialog it just answered (that closed under it) is not taking the PC back
+                    if last is not None and not over_us and now - clicked_us > AFTER_ANSWER:
+                        verdicts.append(arbiter.moved(point.x - last[0], point.y - last[1], now))
+                    last = (point.x, point.y)
                 for verdict in verdicts:
                     if verdict is not None:
                         try:
@@ -256,6 +286,7 @@ class _Run:
     run: float                  # ToolContext.run_started of the run (0.0: unknown)
     seen: float                 # monotonic time of its last PC call
     busy: int = 0               # its PC calls in flight
+    screen: bool = False        # it used desktop control (not only background PowerShell): input pauses it
 
 
 @dataclass
@@ -268,9 +299,9 @@ class _Halt:
 class Interrupts:
     """Which runs are using the PC, and which of them the user paused or stopped.
 
-    The tool service calls `enter()` before a desktop or PowerShell call and `leave()` after it; `halted()` says
-    why a run may not act (None: it may). `on_stop(session_keys)` and `on_takeover(session_keys)` run on the event
-    loop that made the calls.
+    The tool service wraps each desktop or PowerShell call in `acting()`; `halted()` says why a run may not act
+    (None: it may). Verdicts from the watch thread are handed to the event loop that made the calls, so all state
+    changes and `on_stop(session_keys)` / `on_takeover(session_keys)` happen there.
     """
 
     def __init__(self, *, pause_enabled: Callable[[], bool] = lambda: True,
@@ -285,7 +316,7 @@ class Interrupts:
         self.now = now
         self.grace = grace
         self.log = log
-        self.watch = (watch or (lambda cb: InputWatch(cb, log=log)))(self.verdict)
+        self.watch = (watch or (lambda cb: InputWatch(cb, log=log)))(self._from_watch)
         self._lock = threading.RLock()
         self._runs: dict[str, _Run] = {}
         self._halts: dict[str, _Halt] = {}
@@ -293,20 +324,17 @@ class Interrupts:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: dict[str, set[asyncio.Task]] = {}
-        self._asking = 0                # approvals on screen: the user's input there answers them
         self._quiet_until = 0.0
 
     def quiet(self, confirm: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
-        """`confirm`, wrapped: while an approval waits for the user (and AFTER_ANSWER seconds after it), their mouse
-        and keys answer it and never count as taking the PC back. Esc twice still stops."""
+        """`confirm`, wrapped: for AFTER_ANSWER seconds after an approval is answered (also from Telegram), the user's
+        input is not a takeover. (While it is open, input in it is input in Dictator's own window: never one; and the
+        watch ignores the mouse for AFTER_ANSWER seconds after any click in Dictator's windows.)"""
         async def asking(request: Any) -> Any:
-            with self._lock:
-                self._asking += 1
             try:
                 return await confirm(request)
             finally:
                 with self._lock:
-                    self._asking -= 1
                     self._quiet_until = self.now() + AFTER_ANSWER
         return asking
 
@@ -317,27 +345,36 @@ class Interrupts:
             halt = self._halts.get(session_key)
             if halt is None:
                 return None
-            if halt.run != run or (run == 0.0 and self.now() - halt.at > UNKNOWN_RUN_PAUSE):
+            if run == 0.0:
+                # a call that can't say which run it belongs to never ends a real run's halt; an unknown run's
+                # own halt lasts a while
+                if halt.run != 0.0 or self.now() - halt.at <= UNKNOWN_RUN_PAUSE:
+                    return STOPPED if halt.kind == "stop" else PAUSED
+                del self._halts[session_key]
+                return None
+            if halt.run != run:
                 del self._halts[session_key]           # a new run (the user wrote again): free
                 return None
             return STOPPED if halt.kind == "stop" else PAUSED
 
     @contextlib.contextmanager
-    def acting(self, session_key: str, run: float):
-        """Around one PC call of a run: armed while it lasts (and for `grace` after)."""
-        self.enter(session_key, run)
+    def acting(self, session_key: str, run: float, *, screen: bool = True):
+        """Around one PC call of a run: armed while it lasts (and for `grace` after). `screen`: the call uses the
+        screen (desktop control); a background script (False) is only stopped by Esc twice, never paused."""
+        self.enter(session_key, run, screen=screen)
         try:
             yield
         finally:
             self.leave(session_key)
 
-    def enter(self, session_key: str, run: float) -> None:
+    def enter(self, session_key: str, run: float, *, screen: bool = True) -> None:
         with contextlib.suppress(RuntimeError):
             self._loop = asyncio.get_running_loop()
         with self._lock:
             old = self._runs.get(session_key)
-            busy = old.busy if old is not None and old.run == run else 0
-            self._runs[session_key] = _Run(run, self.now(), busy + 1)
+            same = old is not None and old.run == run
+            busy = old.busy if same else 0
+            self._runs[session_key] = _Run(run, self.now(), busy + 1, screen or (same and old.screen))
             self._busy += 1
             if self._timer is not None:
                 self._timer.cancel()
@@ -373,7 +410,7 @@ class Interrupts:
             self._timer = None
             if self._busy:
                 return
-            cutoff = self.now() - self.grace
+            cutoff = self.now() - self.grace + 0.05        # the timer may fire a clock tick early
             for key in [k for k, r in self._runs.items() if not r.busy and r.seen <= cutoff]:
                 del self._runs[key]
             idle = not self._runs
@@ -387,53 +424,43 @@ class Interrupts:
     def armed(self) -> bool:
         return self.watch.armed
 
-    # --- the user's input (on the watch thread) ---
+    # --- the user's input ---
+    def _from_watch(self, verdict: Verdict) -> None:
+        """On the watch thread: hand over and return at once (the keyboard hook waits meanwhile)."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):             # the loop closed meanwhile
+                loop.call_soon_threadsafe(self.verdict, verdict)
+
     def verdict(self, verdict: Verdict) -> None:
+        """On the event loop: halt the runs this input concerns."""
+        stop = verdict.kind == "stop"
         with self._lock:
             now = self.now()
-            if verdict.kind == "takeover" and (self._asking or now < self._quiet_until):
+            if not stop and now < self._quiet_until:
                 return
             cutoff = now - self.grace
             keys = []
             for key, r in self._runs.items():
-                old = self._halts.get(key)
-                if not (r.busy or r.seen > cutoff):
+                if not (r.busy or r.seen > cutoff) or (not stop and not r.screen):
                     continue
-                if old is not None and old.run == r.run and (old.kind == "stop" or verdict.kind == "takeover"):
+                old = self._halts.get(key)
+                if old is not None and old.run == r.run and (old.kind == "stop" or not stop):
                     continue                    # already halted at least this hard
                 keys.append(key)
-        # the switch is a file read: only when a takeover would halt something new (and outside the lock)
-        if not keys or (verdict.kind == "takeover" and not self.pause_enabled()):
+        if not keys or (not stop and not self.pause_enabled()):
             return
         with self._lock:
-            fresh = []
             for key in keys:
-                run = self._runs.get(key)
-                if run is None:
-                    continue
-                old = self._halts.get(key)
-                if old is not None and old.run == run.run and (old.kind == "stop" or verdict.kind == "takeover"):
-                    continue
-                self._halts[key] = _Halt(run.run, verdict.kind, now)
-                fresh.append(key)
-            tasks = [t for k in fresh for t in self._tasks.get(k, ())] if verdict.kind == "stop" else []
-            loop = self._loop
-        if not fresh:
-            return
-        self.log(f"user {'stopped' if verdict.kind == 'stop' else 'paused'} the agent ({verdict.reason}): "
-                 f"{len(fresh)} run(s)")
-        if loop is None or loop.is_closed():
-            return
-        callback = self.on_stop if verdict.kind == "stop" else self.on_takeover
-
-        def deliver() -> None:
-            for task in tasks:
-                task.cancel()
-            try:
-                callback(fresh)
-            except Exception as e:  # noqa: BLE001 - the halt itself already holds
-                self.log(f"{verdict.kind} callback failed: {type(e).__name__}: {e}")
-        loop.call_soon_threadsafe(deliver)
+                self._halts[key] = _Halt(self._runs[key].run, verdict.kind, now)
+            tasks = [t for k in keys for t in self._tasks.get(k, ())] if stop else []
+        self.log(f"user {'stopped' if stop else 'paused'} the agent ({verdict.reason}): {len(keys)} run(s)")
+        for task in tasks:
+            task.cancel()
+        try:
+            (self.on_stop if stop else self.on_takeover)(keys)
+        except Exception as e:  # noqa: BLE001 - the halt itself already holds
+            self.log(f"{verdict.kind} callback failed: {type(e).__name__}: {e}")
 
     def close(self) -> None:
         with self._lock:

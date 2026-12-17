@@ -21,7 +21,7 @@ mod act;
 
 use super::capture;
 use super::format::{Info, hex, line, parse_int_auto, role_name, short};
-use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_pid};
+use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_class, window_pid};
 
 pub use act::COMMANDS as ACT_COMMANDS;
 pub const VERSION: &str = "1.0";
@@ -40,6 +40,11 @@ const ELEMENT_GONE: i32 = -2_147_220_991; // UIA_E_ELEMENTNOTAVAILABLE
 const SCREENSHOT_BLIND: &str = "no screenshot: UI Automation could not say where this window's password fields are, \
                                 and a picture is only taken when they can be blacked out. Read the window with \
                                 snapshot instead.";
+/// `uia.SCREENSHOT_SCALED`: Windows stretches a DPI-unaware window's picture, so its fields' rectangles don't fit.
+const SCREENSHOT_SCALED: &str = "no screenshot: Windows scales this window (the app isn't DPI aware), so its password \
+                                 fields can't be blacked out exactly. Read the window with snapshot instead.";
+/// Windows whose accessibility tree is built on the first question (`uia._LAZY_TREES`): asked once more.
+const LAZY_TREES: [&str; 2] = ["Chrome_WidgetWin_1", "MozillaWindowClass"];
 
 /// A command failure the way `DesktopError` carries it: a message and whether retrying is safe.
 #[derive(Debug, Clone, PartialEq)]
@@ -1068,7 +1073,7 @@ impl State {
         let window = hwnd_of(hwnd);
         let (width, height, png, masked) =
             capture::capture_masked(window, || self.password_rects(window)).map_err(|e| {
-                if e == SCREENSHOT_BLIND {
+                if e == SCREENSHOT_BLIND || e == SCREENSHOT_SCALED {
                     Fail::new(&e)
                 } else {
                     Fail::safe(format!("no screenshot: {e}"))
@@ -1096,8 +1101,21 @@ impl State {
     }
 
     /// Screen rectangles of every password field in a window (UIA IsPassword); `SCREENSHOT_BLIND` when UI
-    /// Automation can't tell, and then no picture may be taken (`uia.password_rects`).
+    /// Automation can't tell and `SCREENSHOT_SCALED` when the fields can't be placed on the picture: then no picture
+    /// may be taken (`uia.password_rects`).
     fn password_rects(&self, hwnd: windows::Win32::Foundation::HWND) -> Result<Vec<capture::Rect>, String> {
+        let mut rects = self.find_password_rects(hwnd)?;
+        if rects.is_empty() && LAZY_TREES.contains(&window_class(hwnd).as_str()) {
+            std::thread::sleep(Duration::from_millis(200));
+            rects = self.find_password_rects(hwnd)?;
+        }
+        if !rects.is_empty() && capture::scaled_by_windows(hwnd) {
+            return Err(SCREENSHOT_SCALED.into());
+        }
+        Ok(rects)
+    }
+
+    fn find_password_rects(&self, hwnd: windows::Win32::Foundation::HWND) -> Result<Vec<capture::Rect>, String> {
         // SAFETY: plain UIA queries; any COM error means "can't tell".
         let found = unsafe {
             (|| -> windows::core::Result<Vec<capture::Rect>> {

@@ -90,7 +90,22 @@ def install(harness: Harness) -> WinCtl:
         if sys.platform == "win32":
             asyncio.get_running_loop().run_in_executor(None, show)
 
+    def halt_helper() -> None:
+        """Typing the native helper is doing for the agent stops before its next batch (input.halt)."""
+        helper = harness.components.get("native")
+        if helper is None or sys.platform != "win32":
+            return
+
+        def halt() -> None:
+            try:
+                if helper.use("input"):
+                    helper.call("input.halt", {}, timeout=2.0)
+            except Exception as e:  # noqa: BLE001 - an older or stopped helper: the Python checks still hold
+                log(f"input.halt: {type(e).__name__}")
+        asyncio.get_running_loop().run_in_executor(None, halt)
+
     def stopped(keys: list[str]) -> None:
+        halt_helper()
         turns = getattr(harness, "turns", None)
         cancel = getattr(turns, "cancel_session", None)
         for key in keys:
@@ -99,9 +114,13 @@ def install(harness: Harness) -> WinCtl:
                 task.add_done_callback(lambda t: t.cancelled() or t.exception())   # retrieved: never "unhandled"
         notify("interrupt.stopped")
 
-    interrupts = Interrupts(pause_enabled=lambda: store.load().pause_on_input, on_stop=stopped,
-                            on_takeover=lambda keys: notify("interrupt.paused"), log=log)
-    # the user's clicks and keys in an approval answer it: they never count as taking the PC back
+    def paused(keys: list[str]) -> None:
+        halt_helper()
+        notify("interrupt.paused")
+
+    interrupts = Interrupts(pause_enabled=lambda: store.load().pause_on_input, on_stop=stopped, on_takeover=paused,
+                            log=log)
+    # the mouse leaving an approval just answered is not taking the PC back
     confirm = interrupts.quiet(harness.approvals.confirm)
     gate = FileGate(dictator_home=str(harness.paths.home), data_drives=lambda: store.load().data_drives)
 

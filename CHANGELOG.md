@@ -6,20 +6,29 @@
 
 - **Esc twice stops the agent; your own input pauses it** (`winctl/interrupt.py`). While a desktop-control or
   `run_powershell` call runs (and for 20 s after), a low-level keyboard hook and a mouse poll watch for the user.
-  Keys marked with the agent's or dictation's `dwExtraInfo` never count. Esc twice within a second cancels the runs
-  that used the PC (`TurnService.cancel_session`), kills a running PowerShell script and refuses further PC calls of
-  those runs. Any other key, a mouse button or 24 px of travel pauses them until the next run (switch
-  `pauseOnInput`, on by default): their next call is refused with a message telling the model to stop and report,
-  and typing in progress stops before its next batch of keys. Input while an approval is on screen answers it and
-  is not a takeover. A toast says what happened. `ToolContext.run_started` tells one run from the next.
+  Keys marked with the agent's or dictation's `dwExtraInfo` never count, nor does a held key's auto-repeat. Esc
+  twice within a second cancels the runs that used the PC (`TurnService.cancel_session`), kills a running PowerShell
+  script and refuses further PC calls of those runs. Any other key, a mouse button or 24 px of travel within a
+  second pauses the runs that used desktop control (not a background script) until the next run (switch
+  `pauseOnInput`, on by default): their next call, an approved one included, is refused with a message telling the
+  model to stop and report, and typing in progress stops before its next batch of keys, in Python and in the
+  helper (new `input.halt`). Input in Dictator's own windows (the chat, an approval) is never a takeover. The hook
+  is re-installed every 10 s (Windows drops a slow one silently) and only queues; decisions run on the event loop.
+  A call that lost its run id never lifts a halt. A toast says what happened. `ToolContext.run_started` tells one
+  run from the next.
 - **Password fields blacked out of screenshots.** Python and the native helper look up the window's UIA
   `IsPassword` fields before and after the pixels are taken and paint them black (3 px pad) before the PNG is
-  encoded; when UI Automation can't answer there is no picture, and a window that moves during the shot is refused.
-  The result carries `masked`.
+  encoded; when UI Automation can't answer there is no picture, nor when the window has password fields and Windows
+  scales it (its DPI differs from the monitor's), and a window that moves during the shot is refused. Chromium and
+  Firefox windows with no field found are asked once more (their trees are built lazily). The result carries
+  `masked`, the number of fields.
 - **Instant commands without the model** (`winctl/instant.py`). A whole message in Uzbek, English or Russian such as
   "scroll down", "keyingi tab", "открой блокнот" or "press ctrl+s" runs through `DesktopControl` on the window behind
-  Dictator's own, in milliseconds. Only the user's own words count: the app's chat and the owner's bot chat pass
-  `message(instant=True)`; automations, side chats and the API (unless asked) go to the model. Allow / Ask / Never,
+  Dictator's own (always-on-top and tool windows skipped, and Telegram Desktop for a message from Telegram), in
+  milliseconds. Phrases are commands with an object; bare words that also answer the agent ("вперёд", "yangila")
+  are not, and a reply within 30 min to an agent message ending in a question always goes to the model. Only the
+  user's own words count: the app's chat and the owner's bot chat pass `message(instant=True)`; automations, side
+  chats and the API go to the model. Allow / Ask / Never,
   app approvals and every refusal apply; off with Windows control off, the operate rule on Never, Lockdown on, or
   the `instantCommands` switch off. An "open X" that names no app falls back to the model. New key names `plus`,
   `equals` and `minus` (Python and the helper).

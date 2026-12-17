@@ -7,6 +7,7 @@
 //! screen's password box). *Which* window gets the keys is Python's decision (the pinned-window guard runs there,
 //! before each call).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -25,6 +26,20 @@ use crate::window::session_locked;
 pub const VOICE_MARKER: usize = 0x0056_4F49_4345;
 /// "AGENT": `dwExtraInfo` of the desktop-control tools' events (`winctl/uia.py` `AGENT_INPUT_MARKER`).
 pub const AGENT_MARKER: usize = 0x41_4745_4E54;
+
+/// Bumped by `input.halt`: the user pressed Esc twice or took the PC back (`winctl/interrupt.py`). An agent send
+/// in progress (`uia.run` type/press) stops before its next batch of keys.
+static HALTS: AtomicU64 = AtomicU64::new(0);
+
+/// Records a halt; returns how many there were.
+pub fn halt() -> u64 {
+    HALTS.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// How many halts there were; a guarded send compares it with the count it started with.
+pub fn halts() -> u64 {
+    HALTS.load(Ordering::SeqCst)
+}
 
 /// Longest text one call types. Dictated text and agent typing are far shorter; this only bounds a runaway call.
 const MAX_TEXT_CHARS: usize = 100_000;
@@ -215,6 +230,11 @@ fn default_poll_ms() -> u64 {
 
 pub fn register(registry: &mut Registry) {
     registry.feature("input");
+    // Quick and on the reader thread, so it is answered while a `uia.run` types on the UI Automation thread.
+    registry.method("input.halt", |_, params| {
+        parse_params::<NoParams>(params)?;
+        Ok(json!({"halts": halt()}))
+    });
     registry.method("input.chord", |_, params| {
         let p: ChordParams = parse_params(params)?;
         press_chord(&p.chord, p.source)?;

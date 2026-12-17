@@ -7,9 +7,11 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetWindowDC, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteObject, GetDIBits, GetWindowDC, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 /// Largest picture we take (pixels): 8K x 4K.
@@ -61,6 +63,22 @@ pub fn window_rects(screen: &[Rect], origin: (i32, i32), pad: i32) -> Vec<Rect> 
         .collect()
 }
 
+/// Windows stretches this window's picture (a DPI-unaware or system-aware app on a monitor with another scale), so
+/// UI Automation's physical rectangles don't match what the capture shows (`capture.scaled_by_windows`). Unknown
+/// counts as scaled.
+pub fn scaled_by_windows(hwnd: HWND) -> bool {
+    // SAFETY: plain reads; the outputs outlive the call.
+    unsafe {
+        let window = GetDpiForWindow(hwnd);
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (mut x, mut y) = (0u32, 0u32);
+        if window == 0 || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y).is_err() {
+            return true;
+        }
+        window != x
+    }
+}
+
 fn window_rect(hwnd: HWND) -> Result<RECT, String> {
     let mut rect = RECT::default();
     // SAFETY: `rect` outlives the call.
@@ -68,7 +86,7 @@ fn window_rect(hwnd: HWND) -> Result<RECT, String> {
     Ok(rect)
 }
 
-/// `(width, height, png, masked)` of a window, with what `hide` names blacked out. `hide` gives the screen
+/// `(width, height, png, masked fields)` of a window, with what `hide` names blacked out. `hide` gives the screen
 /// rectangles of the password fields, or an error when they can't be told (then no picture comes back). It is asked
 /// before and after the pixels are taken and both answers are masked; the window must not move meanwhile.
 pub fn capture_masked(
@@ -78,21 +96,23 @@ pub fn capture_masked(
     let mut secret = hide()?;
     let origin = window_rect(hwnd)?;
     let (width, height, mut pixels) = window_pixels(hwnd)?;
-    secret.extend(hide()?);
+    let after = hide()?;
+    let fields = secret.len().max(after.len());
+    secret.extend(after);
     let now = window_rect(hwnd)?;
     if (now.left, now.top, now.right, now.bottom) != (origin.left, origin.top, origin.right, origin.bottom) {
         return Err("the window moved while it was captured; try again".into());
     }
     secret.sort_unstable();
     secret.dedup();
-    let masked = blackout(
+    let painted = blackout(
         &mut pixels,
         width,
         height,
         &window_rects(&secret, (origin.left, origin.top), MASK_PAD),
     );
     let png = png_bytes(width, height, &pixels)?;
-    Ok((width, height, png, masked))
+    Ok((width, height, png, if painted > 0 { fields } else { 0 }))
 }
 
 /// RGB PNG bytes of top-down BGRA pixels.

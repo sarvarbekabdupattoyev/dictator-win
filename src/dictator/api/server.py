@@ -157,7 +157,7 @@ class ClientAPI:
         audio = base64.b64decode(body["audio"]) if body.get("audio") else None
         gen = turns.message(chat, str(body.get("text", "")), files=body.get("files"), audio=audio,
                             own=body.get("own"), agent=body.get("agent"), plan=bool(body.get("plan")),
-                            temporary=bool(body.get("temporary")), instant=body.get("instant") is True)
+                            temporary=bool(body.get("temporary")))
         if not body.get("stream"):
             final: dict[str, Any] = {}
             async for line in gen:

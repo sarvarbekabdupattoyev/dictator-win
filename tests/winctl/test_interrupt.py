@@ -332,28 +332,26 @@ async def test_a_batch_stops_at_the_step_after_the_user_took_over():
 
 
 def test_key_sending_stops_between_batches_once_halted():
-    reasons = iter([None, PAUSED])
+    state = {"halted": None}
+    sent = []
 
     def send_two_batches():
         halt_check()            # batch 1: free
-        halt_check()            # batch 2: the user took over meanwhile
+        sent.append(1)
+        state["halted"] = PAUSED  # the user took over meanwhile
+        halt_check()            # batch 2: stopped
+        sent.append(2)
 
-    try:
-        _halting(lambda: next(reasons), send_two_batches)
-    except DesktopError as e:
-        assert str(e) == PAUSED
-    else:
-        raise AssertionError("typing went on after the user took over")
+    with pytest.raises(DesktopError) as e:
+        _halting(lambda: state["halted"], send_two_batches)
+    assert str(e.value) == PAUSED and sent == [1]
     halt_check()                # outside a command nothing is checked
 
 
-async def test_input_while_an_approval_is_on_screen_answers_it_and_does_not_pause():
+async def test_the_mouse_leaving_an_answered_approval_is_not_a_takeover():
     i, clock, _s, paused = interrupts()
-    answered = asyncio.Event()
 
     async def confirm(request):
-        i.verdict(Verdict("takeover", "mouse"))       # moving to the Allow button
-        answered.set()
         return "approved"
 
     asking = i.quiet(confirm)
@@ -368,15 +366,62 @@ async def test_input_while_an_approval_is_on_screen_answers_it_and_does_not_paus
     i.close()
 
 
-async def test_esc_twice_still_stops_while_an_approval_waits():
+async def test_a_call_without_a_run_id_never_ends_a_real_runs_stop():
+    i, clock, _s, _p = interrupts()
+    with i.acting("chat:a", 1.0):
+        i.verdict(Verdict("stop", "esc"))
+    assert i.halted("chat:a", 0.0) == STOPPED               # a late call that lost its run id
+    clock.t += UNKNOWN_RUN_PAUSE * 10
+    assert i.halted("chat:a", 0.0) == STOPPED
+    assert i.halted("chat:a", 1.0) == STOPPED
+    assert i.halted("chat:a", 2.0) is None                  # the user's next message
+    i.close()
+
+
+async def test_a_background_script_is_stopped_by_esc_twice_but_never_paused():
+    i, _clock, stopped, paused = interrupts()
+    with i.acting("chat:a", 1.0, screen=False):
+        i.verdict(Verdict("takeover", "mouse"))
+        assert i.halted("chat:a", 1.0) is None
+        i.verdict(Verdict("stop", "esc"))
+    assert paused == [] and stopped == [["chat:a"]]
+    with i.acting("chat:b", 1.0, screen=False):
+        pass
+    with i.acting("chat:b", 1.0):                           # the same run then used the screen: pausable
+        i.verdict(Verdict("takeover", "key"))
+    assert paused == [["chat:b"]]
+    i.close()
+
+
+def test_slow_cursor_drift_does_not_add_up():
+    a = Arbiter(move_px=24)
+    for k in range(20):                                     # 5 px every two seconds
+        assert a.moved(5, 0, k * 2.0) is None
+    assert a.moved(20, 0, 41.0) is None and a.moved(10, 0, 41.5) == Verdict("takeover", "mouse")
+
+
+async def test_the_watch_threads_verdicts_reach_the_loop():
+    i, _clock, _s, paused = interrupts()
+    with i.acting("chat:a", 1.0):
+        import threading
+        t = threading.Thread(target=i._from_watch, args=(Verdict("takeover", "key"),))
+        t.start()
+        t.join()
+        assert i.halted("chat:a", 1.0) is None              # not decided on the watch thread
+        await settle()
+    assert paused == [["chat:a"]] and i.halted("chat:a", 1.0) == PAUSED
+    i.close()
+
+
+async def test_esc_twice_still_stops_right_after_an_approval():
     i, _clock, stopped, _p = interrupts()
 
     async def confirm(request):
-        i.verdict(Verdict("stop", "esc"))
         return "declined"
 
     with i.acting("chat:a", 1.0):
         await i.quiet(confirm)(object())
+        i.verdict(Verdict("stop", "esc"))
     await settle()
     assert stopped == [["chat:a"]]
     i.close()
@@ -395,3 +440,34 @@ def test_the_real_watch_installs_its_hook_and_goes_away():
         watch.disarm()
     assert not watch.armed
     assert not [m for m in logged if "no keyboard hook" in m]
+
+
+async def test_an_approved_command_does_not_run_once_the_run_was_halted_meanwhile():
+    i, _clock, _s, _p = interrupts()
+    driver = StepDriver()
+
+    class Approve(FakeConfirm):
+        async def __call__(self, request):
+            i.verdict(Verdict("stop", "esc"))         # the user pressed Esc twice while the approval waited
+            return await super().__call__(request)
+
+    mac = mac_service(i, driver=driver)
+    mac.desktop.confirm = Approve()
+    mac.desktop.permissions().scripts["operate_windows_apps"] = "confirm"
+    result = await mac.call("operate_windows_apps", {"command": "press", "args": ["ctrl+s"]}, CTX)
+    assert not result.ok and "Esc twice" in result.error
+    assert driver.ran == []
+    i.close()
+
+
+def test_a_command_the_helper_broke_off_reports_the_halt():
+    from dictator.winctl.desktop import DesktopError, _halting
+    reasons = iter([None, PAUSED])
+
+    def typing():
+        raise DesktopError("the user took the PC back (...), so the rest of the keys weren't sent", retry="safe")
+
+    try:
+        _halting(lambda: next(reasons), typing)
+    except DesktopError as e:
+        assert str(e) == PAUSED

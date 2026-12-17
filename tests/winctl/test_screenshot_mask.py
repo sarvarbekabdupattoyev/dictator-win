@@ -52,7 +52,8 @@ def test_both_lookups_are_masked_and_a_failed_lookup_gives_no_picture(monkeypatc
     w, h = 20, 10
     monkeypatch.setattr(capture, "window_pixels", lambda hwnd: (w, h, bytearray(b"\xff" * w * h * 4)))
     monkeypatch.setattr(win32gui, "GetWindowRect", lambda hwnd: (100, 100, 120, 110))
-    answers = iter([[(101, 101, 102, 102)], [(115, 105, 116, 106)]])     # a field appears while the shot is taken
+    a, b = (101, 101, 102, 102), (115, 105, 116, 106)
+    answers = iter([[a], [a, b]])                                       # a field appears while the shot is taken
     width, height, png, masked = capture.capture_window(1, hide=lambda: next(answers))
     _, _, rows = rgb_rows(png)
     assert masked == 2 and pixel(rows, 1, 1) == (0, 0, 0) and pixel(rows, 15, 5) == (0, 0, 0)
@@ -89,6 +90,79 @@ def test_the_screenshot_command_refuses_when_uia_cannot_answer(monkeypatch, tmp_
     with pytest.raises(DesktopError) as e:
         uia.password_rects(1)
     assert "no screenshot" in str(e.value)
+
+
+def fake_uia(monkeypatch, answers):
+    """uiautomation whose FindAll gives `answers` one after another (None: no answer)."""
+    class Rect:
+        def __init__(self, r):
+            self.left, self.top, self.right, self.bottom = r
+
+    class Found:
+        def __init__(self, rects):
+            self.Length = len(rects)
+            self._rects = rects
+
+        def GetElement(self, i):
+            return type("E", (), {"CurrentBoundingRectangle": Rect(self._rects[i])})()
+
+    class IA:
+        def CreatePropertyCondition(self, *a):
+            return None
+
+        def ElementFromHandle(self, hwnd):
+            return self
+
+        def FindAll(self, scope, cond):
+            answer = next(answers)
+            return None if answer is None else Found(answer)
+
+    class Client:
+        @staticmethod
+        def instance():
+            return type("C", (), {"IUIAutomation": IA()})()
+
+    fake = type(sys)("uiautomation")
+    fake.uiautomation = type(sys)("uiautomation.uiautomation")
+    fake.uiautomation._AutomationClient = Client
+    fake.PropertyId = type("PropertyId", (), {"IsPasswordProperty": 30019})
+    monkeypatch.setitem(sys.modules, "uiautomation", fake)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="win32gui")
+def test_no_answer_from_findall_is_blind_not_empty(monkeypatch):
+    import win32gui
+
+    from dictator.winctl import uia
+    monkeypatch.setattr(win32gui, "GetClassName", lambda hwnd: "Notepad")
+    fake_uia(monkeypatch, iter([None]))
+    with pytest.raises(DesktopError, match="could not say"):
+        uia.password_rects(1)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="win32gui")
+def test_a_browser_that_builds_its_tree_late_is_asked_twice(monkeypatch):
+    import win32gui
+
+    from dictator.winctl import capture, uia
+    monkeypatch.setattr(win32gui, "GetClassName", lambda hwnd: "Chrome_WidgetWin_1")
+    monkeypatch.setattr(uia.time, "sleep", lambda s: None)
+    monkeypatch.setattr(capture, "scaled_by_windows", lambda hwnd: False)
+    fake_uia(monkeypatch, iter([[], [(1, 2, 3, 4)]]))
+    assert uia.password_rects(1) == [(1, 2, 3, 4)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="win32gui")
+def test_a_window_windows_scales_gives_no_picture_when_it_has_password_fields(monkeypatch):
+    import win32gui
+
+    from dictator.winctl import capture, uia
+    monkeypatch.setattr(win32gui, "GetClassName", lambda hwnd: "Notepad")
+    monkeypatch.setattr(capture, "scaled_by_windows", lambda hwnd: True)
+    fake_uia(monkeypatch, iter([[(1, 2, 3, 4)], []]))
+    with pytest.raises(DesktopError, match="scales this window"):
+        uia.password_rects(1)
+    assert uia.password_rects(1) == []          # nothing to hide: a scaled picture is fine
 
 
 # --- a real window (Windows only) ---------------------------------------------------------------------------------

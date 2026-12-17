@@ -61,24 +61,47 @@ def png_bytes(width: int, height: int, bgra: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
 
 
-def capture_window(hwnd: int, hide: Callable[[], list[Rect]] | None = None) -> tuple[int, int, bytes, int]:
-    """(width, height, png, masked). Works for windows behind others; minimized windows must be restored first.
+def capture_window(hwnd: int, hide: Callable[[], list[Rect]]) -> tuple[int, int, bytes, int]:
+    """(width, height, png, masked fields). Works for windows behind others; minimized windows must be restored
+    first.
 
     `hide()` gives the screen rectangles to black out (password fields); it raises when they can't be told, and then
     no picture comes back. It is asked before and after the pixels are taken, and both answers are masked, so a field
     that appears or goes away meanwhile is still covered. The window must not move meanwhile."""
     import win32gui  # type: ignore[import-not-found]
 
-    before = hide() if hide is not None else []
+    before = hide()
     origin = win32gui.GetWindowRect(hwnd)
     width, height, bgra = window_pixels(hwnd)
-    masked = 0
-    if hide is not None:
-        after = hide()
-        if win32gui.GetWindowRect(hwnd) != origin:
-            raise OSError("the window moved while it was captured; try again")
-        masked = blackout(bgra, width, height, window_rects(set(before) | set(after), origin[:2]))
-    return width, height, png_bytes(width, height, bytes(bgra)), masked
+    after = hide()
+    if win32gui.GetWindowRect(hwnd) != origin:
+        raise OSError("the window moved while it was captured; try again")
+    painted = blackout(bgra, width, height, window_rects(set(before) | set(after), origin[:2]))
+    fields = max(len(before), len(after)) if painted else 0
+    return width, height, png_bytes(width, height, bytes(bgra)), fields
+
+
+def scaled_by_windows(hwnd: int) -> bool:
+    """Windows stretches this window's picture (a DPI-unaware or system-aware app on a monitor with another scale),
+    so UI Automation's physical rectangles don't match what the capture shows. Unknown counts as scaled."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        user32, shcore = ctypes.WinDLL("user32"), ctypes.WinDLL("shcore")
+        user32.GetDpiForWindow.argtypes, user32.GetDpiForWindow.restype = [wintypes.HWND], wintypes.UINT
+        user32.MonitorFromWindow.argtypes, user32.MonitorFromWindow.restype = [wintypes.HWND, wintypes.DWORD], \
+            wintypes.HMONITOR
+        shcore.GetDpiForMonitor.argtypes = [wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(wintypes.UINT),
+                                            ctypes.POINTER(wintypes.UINT)]
+        shcore.GetDpiForMonitor.restype = ctypes.c_long
+        window = user32.GetDpiForWindow(hwnd)
+        monitor = user32.MonitorFromWindow(hwnd, 2)                      # MONITOR_DEFAULTTONEAREST
+        x, y = wintypes.UINT(), wintypes.UINT()
+        if not window or shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(x), ctypes.byref(y)) != 0:
+            return True
+        return window != x.value
+    except (OSError, AttributeError):
+        return True
 
 
 def window_pixels(hwnd: int) -> tuple[int, int, bytearray]:

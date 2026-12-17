@@ -87,6 +87,15 @@ def script_key(script: str) -> str:
     return "powershell\x1f" + hashlib.sha256(script.encode("utf-8")).hexdigest()
 
 
+async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
+    """Kill the script's process tree and wait for it, so its pipes close cleanly."""
+    await asyncio.to_thread(_kill_tree, proc.pid)
+    try:
+        await asyncio.wait_for(proc.wait(), 5)
+    except TimeoutError:
+        pass
+
+
 def _kill_tree(pid: int) -> None:
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -114,7 +123,7 @@ async def run_script(script: str, timeout: int) -> dict[str, Any]:
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.CancelledError:      # the user pressed Esc twice (or the turn was stopped): kill it too
-            await asyncio.shield(asyncio.to_thread(_kill_tree, proc.pid))
+            await asyncio.shield(_kill_and_reap(proc))
             raise
         except TimeoutError:
             await asyncio.to_thread(_kill_tree, proc.pid)
