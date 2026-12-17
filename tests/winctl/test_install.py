@@ -58,7 +58,7 @@ async def test_calls_go_through_the_harness_approvals(tmp_path):
     result = await mac.call("nope", {}, ToolContext())
     assert not result.ok and "unknown" in result.error
     guide = await mac.call("get_windows_guide", {}, ToolContext())
-    assert guide.ok and "Core loop" in guide.result and guide.fence is None
+    assert guide.ok and "Fast path" in guide.result and guide.fence is None
 
 
 async def test_macmcp_empty_catalog_and_file_errors(tmp_path):

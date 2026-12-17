@@ -13,6 +13,7 @@ Dictator is a free, open-source AI agent for Windows. Ask it to work with deskto
 | Capability | What you can do |
 |---|---|
 | **Windows and Chrome control** | Work with files, interact with apps using Windows UI Automation, and search the web in Chrome. You can also check your Outlook calendar and manage reminders and notifications. |
+| **Fast app control** | The agent does a whole task in one call (up to 12 steps, stopping at the first failure), finds a button by its name and reads what changed from the action's own answer, so it asks the model far less often. An optional native engine written in Rust handles the dictation shortcut, the microphone and UI Automation. |
 | **Isolated execution** | Run Hermes in a Debian container through Docker Desktop, with a separate workspace and configurable network access. Native mode runs with your Windows user's access. |
 | **Telegram account and bot** | Connect your account to search, summarize and respond in chats under Allow, Ask or Never rules. Use a paired personal bot to give the agent tasks from your phone while the PC is running. |
 | **Deep Memory** | When enabled, Hindsight and PostgreSQL store extracted facts and the memory graph on your PC. If you choose a cloud model, fact extraction can send conversation excerpts to that provider. |
@@ -25,7 +26,7 @@ Send feedback through [GitHub Issues](../../issues), [email](mailto:abdupattoyev
 ## Installation
 
 Download `Dictator-Setup-<version>.exe` from the [**Releases**](../../releases/latest) page and run it
-(Windows 10 1809+ or Windows 11, 64-bit). The setup is small (~4 MB) and downloads everything else by itself.
+(Windows 10 1809+ or Windows 11, 64-bit). The setup is small (~6 MB) and downloads everything else by itself.
 It speaks Uzbek, English and Russian.
 
 What the installer asks, in order:

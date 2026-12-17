@@ -387,6 +387,95 @@ class Transcriber(Protocol):
 
 
 # ---------------------------------------------------------------------------
+# Native helper (dictator-native.exe, supervised by dictator.native; docs/NATIVE_HELPER.md)
+#   harness.components["native"]  -> NativeHelperLike
+# A capability asks `use(<capability>)` each time it chooses between the helper and its Python implementation;
+# False means "use the Python code". Calls fail with NativeError; every failure means "fall back for this one".
+# ---------------------------------------------------------------------------
+
+NATIVE_CAPABILITIES = ("hook", "audio", "whisper", "paste", "input", "uia")
+NativeState = Literal["off", "starting", "ready", "restarting", "failed"]
+NativeMode = Literal["auto", "on", "off"]
+NATIVE_STATE_EVENT = "native.state"   # local event (on(...)): the helper's state changed, data = NativeHelperStatus
+NATIVE_DROPPED_EVENT = "native.dropped"   # local event: events were dropped (queue full), data = {event name: count}
+
+
+class NativeError(Exception):
+    """A helper call that did not succeed. `code` is the helper's error code (bad_request, unknown_method,
+    unavailable, timeout, busy, denied, locked, internal) or a local one: not_running (no helper process: the call
+    was not sent), lost (the helper exited while the call waited: it may have done it), timeout (no answer in time),
+    busy (too many requests queued)."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class NativeHelperStatus:
+    state: str = "off"                 # NativeState
+    version: str = ""                  # from the helper's hello
+    features: tuple[str, ...] = ()     # namespaces this build/device offers (hello.features)
+    error: str = ""                    # last problem, for Settings ("" when none)
+    restarts: int = 0                  # automatic restarts since the last start()/retry()
+    exe: str = ""                      # the executable in use ("" when none was found)
+
+
+@runtime_checkable
+class NativeHelperLike(Protocol):
+    def use(self, capability: str, *, wait: float = 0.0) -> bool:
+        """Native for this capability now? True only when the user's switches allow it, the helper is ready and its
+        hello lists the feature. Starts the helper when it is wanted and not running; `wait` > 0 waits that long
+        for a starting helper to become ready."""
+        ...
+
+    def mode(self, capability: str) -> str:
+        """The user's switch for this capability: auto | on | off ("off" for every capability when the helper is
+        turned off as a whole)."""
+        ...
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> Any:
+        """Send one request and wait for its result (thread-safe). Raises NativeError."""
+        ...
+
+    async def acall(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> Any:
+        """`call` for asyncio code: never blocks the loop."""
+        ...
+
+    def on(self, event: str, fn: Callable[[Any], None]) -> Callable[[], None]:
+        """Subscribe to a helper event (e.g. "hook.input"), NATIVE_STATE_EVENT or NATIVE_DROPPED_EVENT; returns the
+        unsubscribe function. Callbacks run in order on one dispatch thread and must be quick (hop to your own
+        thread for real work). Events are delivered in the helper's order, but on that thread: the answer to a
+        call() may arrive before the events the helper sent ahead of it. A subscriber that keeps state (pressed
+        keys) resyncs on NATIVE_DROPPED_EVENT and when the state event says the helper is ready again."""
+        ...
+
+    def on_restart(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Run after an automatic restart (crash or hang), once the new helper said hello and before it is reported
+        ready: replay the state this capability had set (hook policy, audio device, loaded model) with call().
+        use() is False meanwhile (not ready yet): call() directly. All callbacks together get 10 s; longer counts
+        as a hung helper. An exception is journaled and the helper still becomes ready, so a callback that can't
+        restore its state falls back to Python by itself. Not called on the first start, after retry() or after
+        stop()/start(): those come with NATIVE_STATE_EVENT (state "ready") like any change."""
+        ...
+
+    def status(self) -> NativeHelperStatus: ...
+
+    def retry(self) -> None:
+        """Start again after `failed` (Settings' Retry): the crash count starts over."""
+        ...
+
+    def switches(self) -> dict[str, Any]:
+        """The user's switches for Settings: {"enabled": bool, "capabilities": {capability: auto|on|off}}."""
+        ...
+
+    def configure(self, *, enabled: bool | None = None, **modes: str) -> None:
+        """Change the switches (Settings) and start or stop the helper to match; ValueError for unknown names."""
+        ...
+
+
+# ---------------------------------------------------------------------------
 # Out-of-band delivery (background tasks, automations, timers -> a chat)
 # ---------------------------------------------------------------------------
 

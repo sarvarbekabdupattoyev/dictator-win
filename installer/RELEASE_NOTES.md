@@ -6,20 +6,33 @@
 
 ## O'zbekcha
 
-### 0.6.1 da nimalar yangi
+### 0.7.0 da nimalar yangi
 
-- **Kunlik so'rov limiti olib tashlandi.** Dictator endi kuniga ma'lum sondan keyin AI so'rovlarini to'xtatmaydi
-  («Dictator daily limit of 100 AI requests is used up» xatosi chiqmaydi). **Sozlamalar → Model** da bugun nechta
-  so'rov o'tgani ko'rinib turadi, xolos.
-- **Lockdown tugmasi** — **Sozlamalar → Agent kompyuteri → Lockdown**. Dictator saqlangan xavfsizlik
-  sozlamalarini tekshira olmasa (masalan, eski versiya ishga tushganda), eng qattiq sozlamalar qo'llanadi va
-  Lockdown yoqiladi. Shu paytgacha uni ilovada o'chirib bo'lmas edi, shuning uchun bypass permissions o'zi o'chib
-  qolardi. Endi Lockdown'ni o'chirsangiz, internet va avtomatik tasdiqlash avvalgi holatiga qaytadi.
-- **Bypass Lockdown ostida.** Lockdown yoqilgan paytda bypass'ni yoqsangiz (sozlamalarda yoki chatdagi ⚡
-  menyusida), Dictator buni aytadi va Lockdown'ni ham o'chiradi. Windows boshqaruvidagi «qulf paytida ishlash»
-  tekshiruvi sababini — Lockdown'ni — ko'rsatadi.
-- **Tuzatish.** Agent kompyuteri sahifasida (yoki agent orqali) yoqilgan internet va avtomatik tasdiqlash endi
-  saqlanib qoladi; oldin xavfsizlik tekshiruvi ularni keyinroq qaytarib o'chirib qo'yishi mumkin edi.
+- **Windows ilovalarida ishlash tezlashdi.** Agent vaqtining deyarli hammasi harakatlarga emas, modelga
+  borib-kelishga ketar edi. O'lchovimizda bitta Bloknot oynasini kichraytirish, kattalashtirish va ko'chirish
+  uchun modelga 25 ta so'rov va ~70 soniya ketdi; harakatlarning o'zi bir soniyadan kam edi. Endi:
+  - **Qidiruvsiz.** Agent Windows vositalarini boshidanoq biladi va to'g'ridan-to'g'ri chaqiradi — har xabarda
+    2–3 so'rov kam.
+  - **Bitta chaqiruvda ko'p qadam.** 12 tagacha amal ketma-ket bajariladi va birinchi xatoda to'xtaydi.
+  - **Tugma nomi bo'yicha.** «Saqlash» tugmasini nomi bilan bosadi; buning uchun avval butun oynani o'qimaydi.
+    Ikki element mos kelsa, taxmin qilmaydi.
+  - **Javobda yangi holat.** Har bir amal oynaning holatini, ochilgan dialogni va element holatini qaytaradi —
+    qayta tekshirish kerak emas.
+  - **Aniq kutish.** Oyna tinchishi bilan davom etadi, qat'iy pauza yo'q.
+
+  Shu vazifa endi 3–4 so'rovga sig'ishi kerak (necha soniya tejalishi modelingiz tezligiga bog'liq). Har bir qadam
+  avvalgidek sizning **Ruxsat / So'rash / Hech qachon** qoidangizdan va tasdiqlashdan o'tadi.
+- **Tezkor dvigatel** (`dictator-native.exe`) — Rust'da yozilgan kichik alohida dastur: diktovka qisqartmasi,
+  mikrofon, matn joylashtirish, klaviatura va sichqoncha, UI Automation va Whisper. O'lchangan: tugma bosilishiga
+  javob 2–7 mikrosoniya (ilova band bo'lgani qisqartmaga ta'sir qilmaydi), katta oynani o'qish ~1,5 baravar tez
+  (73 → 48 ms). **Dastlab o'chiq**: **Sozlamalar → Diktovka → Tezkor dvigatel** da yoqiladi; holati va «Qayta
+  urinish» tugmasi shu yerda, «Qo'shimcha» bo'limida har bir qism alohida sozlanadi. U ishlamasa yoki o'chirilsa,
+  Dictator avvalgi usulda ishlayveradi. Whisper «Avtomatik» holatda avvalgi dvigatelda qoladi — sinovimizda u
+  tezroq chiqdi.
+- **Yangilanish xavfsiz.** Sozlamalar, chatlar, xotira va kalitlar joyida qoladi; yangi dvigatelni yoqmaguningizcha
+  hech narsa o'zgarmaydi.
+
+0.6.1 da: kunlik so'rov limiti olib tashlandi, Lockdown tugmasi qo'shildi.
 
 0.6.0 da: skill paketlari (ECC ichida), ishlatishdan oldin tekshiruv, himoya hook'lari, xavfsizlik tekshiruvi.
 
@@ -51,18 +64,32 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 
 ## English
 
-### What's new in 0.6.1
+### What's new in 0.7.0
 
-- **No daily request limit.** Dictator no longer stops AI requests after a number per day (no more "Dictator daily
-  limit of 100 AI requests is used up"). **Settings → Model** still shows how many requests went through today.
-- **A Lockdown switch** in **Settings → Agent computer → Lockdown**. When Dictator can't verify its saved security
-  settings (for example after an older version ran), it applies the strictest settings, which turn Lockdown on.
-  Until now nothing in the app could turn it off again, so bypass permissions kept switching itself off. Turning
-  Lockdown off brings internet and auto-approve back to how they were.
-- **Bypass under Lockdown.** Turning bypass on while Lockdown is on (in settings or in a chat's ⚡ menu) says so and
-  turns Lockdown off with it. Windows control's "work while locked" check names Lockdown as the reason.
-- **Fix.** Internet and auto-approve turned on in Agent computer (or by the agent) now stay on; before, the security
-  check could turn them back off later.
+- **Faster work in Windows apps.** The agent spent nearly all its time on round trips to the model, not on the
+  actions. In our measurement, minimizing, maximizing and moving one Notepad window took 25 model requests and
+  about 70 seconds; the actions themselves took under a second. Now:
+  - **No search first.** The agent knows its Windows tools from the start and calls them directly: 2–3 requests
+    fewer on every message.
+  - **Many steps in one call.** Up to 12 actions run in order and stop at the first one that fails.
+  - **Buttons by name.** It clicks "Save" by its name instead of reading the whole window first. If two controls
+    match, it doesn't guess.
+  - **The answer says what changed.** Each action returns the window's state, a dialog that opened and the
+    control's state, so no second look is needed.
+  - **Smarter waiting.** It goes on as soon as the window settles, with no fixed pause.
+
+  The same task should now fit in 3–4 requests (how many seconds that saves depends on your model's speed). Every
+  step still passes your **Allow / Ask / Never** rule and approval, exactly as before.
+- **Native engine** (`dictator-native.exe`) — a small separate program written in Rust for the dictation shortcut,
+  the microphone, pasting, keys and mouse, UI Automation and Whisper. Measured: it answers a key press in 2–7
+  microseconds (a busy app no longer affects the shortcut) and reads a large window about 1.5 times faster
+  (73 → 48 ms). **Off at first**: turn it on in **Settings → Dictation → Native engine**, where its state and a
+  Retry button are shown; the *Advanced* fold sets each part on its own. If it fails or is switched off, Dictator
+  keeps working the old way. Whisper stays on the previous engine in *Automatic*: it was faster in our tests.
+- **A safe update.** Settings, chats, memory and keys stay where they are; nothing changes until you turn the new
+  engine on.
+
+In 0.6.1: no daily request limit, and a Lockdown switch.
 
 In 0.6.0: skill packs (ECC built in), checks before use, protective hooks, a security check.
 
@@ -95,20 +122,33 @@ Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
 
 ## Русский
 
-### Что нового в 0.6.1
+### Что нового в 0.7.0
 
-- **Нет дневного лимита запросов.** Dictator больше не останавливает AI-запросы после определённого числа за день
-  (ошибки «Dictator daily limit of 100 AI requests is used up» больше нет). В **Настройки → Модель** по-прежнему
-  видно, сколько запросов прошло сегодня.
-- **Переключатель Lockdown** — **Настройки → Компьютер агента → Lockdown**. Если Dictator не может проверить
-  сохранённые настройки безопасности (например, после запуска старой версии), он применяет самые строгие настройки
-  и включает Lockdown. До сих пор выключить его в приложении было нельзя, поэтому bypass permissions сам
-  выключался. Теперь при выключении Lockdown интернет и автоподтверждение возвращаются к прежнему состоянию.
-- **Bypass при Lockdown.** Если включить bypass при включённом Lockdown (в настройках или в меню ⚡ чата), Dictator
-  скажет об этом и выключит Lockdown. Проверка «работа при блокировке» в «Управление Windows» называет причину —
-  Lockdown.
-- **Исправление.** Интернет и автоподтверждение, включённые в «Компьютер агента» (или агентом), теперь
-  сохраняются; раньше проверка безопасности могла позже их выключить.
+- **Работа в приложениях Windows стала быстрее.** Почти всё время агент тратил не на действия, а на обращения к
+  модели. По нашим измерениям, чтобы свернуть, развернуть и передвинуть одно окно Блокнота, понадобилось 25
+  запросов к модели и около 70 секунд; сами действия заняли меньше секунды. Теперь:
+  - **Без поиска.** Агент с самого начала знает свои инструменты Windows и вызывает их напрямую: на 2–3 запроса
+    меньше в каждом сообщении.
+  - **Много шагов за один вызов.** До 12 действий выполняются по порядку и останавливаются на первой ошибке.
+  - **Кнопки по названию.** Он нажимает «Сохранить» по названию и не читает ради этого всё окно. Если подходят
+    два элемента, он не угадывает.
+  - **Ответ говорит, что изменилось.** Каждое действие возвращает состояние окна, открывшийся диалог и состояние
+    элемента, повторная проверка не нужна.
+  - **Точное ожидание.** Агент продолжает, как только окно успокоилось, без фиксированной паузы.
+
+  Та же задача теперь должна укладываться в 3–4 запроса (сколько секунд это сэкономит, зависит от скорости вашей
+  модели). Каждый шаг по-прежнему проходит ваше правило **Разрешить / Спрашивать / Никогда** и подтверждение.
+- **Быстрый движок** (`dictator-native.exe`) — небольшая отдельная программа на Rust для горячей клавиши диктовки,
+  микрофона, вставки текста, клавиатуры и мыши, UI Automation и Whisper. Измерено: на нажатие клавиши он отвечает
+  за 2–7 микросекунд (занятость приложения больше не влияет на горячую клавишу), а большое окно читает примерно в
+  1,5 раза быстрее (73 → 48 мс). **Сначала выключен**: включается в **Настройки → Диктовка → Быстрый движок**, там
+  же состояние и кнопка «Повторить»; в разделе «Дополнительно» каждая часть настраивается отдельно. Если он
+  сломается или его выключат, Dictator продолжит работать по-старому. Whisper в режиме «Автоматически» остаётся на
+  прежнем движке: в наших тестах он оказался быстрее.
+- **Безопасное обновление.** Настройки, чаты, память и ключи остаются на месте; ничего не меняется, пока вы не
+  включите новый движок.
+
+В 0.6.1: убран дневной лимит запросов, добавлен переключатель Lockdown.
 
 В 0.6.0: пакеты навыков (ECC встроен), проверка перед использованием, защитные хуки, проверка безопасности.
 

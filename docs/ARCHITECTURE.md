@@ -81,6 +81,7 @@ Guest URLs stay exactly as upstream (`http://127.0.0.1:8080/llm/v1`, `/harness/.
 | `dictator.automation` | automations, timers, loops, goals, background tasks, custom agents, groups, missions, hooks | 06 §5 |
 | `dictator.api` | client API server, turns (LiveTurns, chat locks, NDJSON), chat commands | 03 §1–2, §4 |
 | `dictator.dictation` | gestures, session state machine, audio, engines, cleanup, paste, settings | 05 |
+| `dictator.native` | supervisor of the Rust helper `dictator-native.exe` (`native/` crate): spawn, health, restart, fallback, switches in `state/native.json`; adapters live in the areas that use it (`dictation/hook_native.py`, `winctl/uia_native.py`, …) | `docs/NATIVE_HELPER.md` |
 | `dictator.winctl` | fixed Windows scripts, UI Automation control, file grants, keep-awake, login item | 07 §3, §5 |
 | `dictator.app` | PySide6 UI | 07 §1–2 |
 | `dictator.cli` | `agent-harness`, `dictator`, `dictator mcp` | 07 §4 |
@@ -117,6 +118,7 @@ uv and python-build-standalone CPython (both SHA-256 pinned), installs the Visua
 [--extra cuda]` plus the wheel. Then, as the signed-in user (not elevated), it runs
 `python -m dictator.cli.installer configure|fetch` (config, dictation settings, Whisper model, Hermes, Ollama),
 polling a `key=value` status file for progress. Uninstall runs `dictator.cli.installer uninstall [--remove-data]`.
+The CPU build of the Rust helper (`native/`, `cargo build --locked --release`, MSVC, static CRT) is built by `release.yml` (or found/built by `installer/build.ps1`, which passes it as `/DNativeExe=`) and installed to `{app}\bin\dictator-native.exe`; uninstall removes `{app}\bin`, an update replaces it with the rest of `{app}`. It runs as a child process of the app (Job Object, stdin/stdout JSON lines), is switched in Settings → Dictation → Native engine, and every capability falls back to its Python implementation when it is off or failed.
 `.github/workflows/release.yml` builds, smoke-installs, updates the install in place and publishes on `v*` tags.
 
 Updates: the desktop app checks GitHub Releases (`dictator.update`), downloads `Dictator-Setup-<v>.exe`, verifies it

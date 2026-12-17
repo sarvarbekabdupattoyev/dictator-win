@@ -6,11 +6,13 @@ Setup runs it as that user (not elevated) and follows the progress through a sma
 
     python -m dictator.cli.installer configure --language uz --mode native --provider chatgpt --whisper auto ...
     python -m dictator.cli.installer fetch --status <file> --whisper small --agent [--ollama-model qwen3:8b]
+    python -m dictator.cli.installer fetch --ggml auto          # the native engine's whisper.cpp model (+ VAD)
     python -m dictator.cli.installer uninstall [--remove-data]
 
 Everything downloaded here comes from a pinned, verified source: Hermes Agent's official install script at a pinned
-commit (agent.native), Whisper models from Hugging Face (Systran / mobiuslabs CTranslate2 conversions), Ollama from
-its GitHub release with a pinned SHA-256, models from the Ollama registry. A step that fails is reported and the
+commit (agent.native), Whisper models from Hugging Face (Systran / mobiuslabs CTranslate2 conversions; GGML files
+for the native engine from the official whisper.cpp repository with pinned SHA-256 values), Ollama from its GitHub
+release with a pinned SHA-256, models from the Ollama registry. A step that fails is reported and the
 others still run; the app repeats what is missing on its first start, so setup never leaves Dictator unusable.
 
 The status file is `key=value` lines (UTF-8) because Inno Setup's Pascal Script reads that without a JSON parser.
@@ -222,6 +224,9 @@ def fetch(args: argparse.Namespace) -> int:
     whisper = _whisper_name(args.whisper, args.cuda == "on")
     if whisper:
         plan.append((f"Whisper {whisper}", lambda st: fetch_whisper(st, whisper)))
+    ggml = _ggml_name(getattr(args, "ggml", ""), args.cuda == "on")
+    if ggml:
+        plan.append((f"Whisper {ggml} (native)", lambda st: fetch_ggml(st, ggml)))
     if args.agent:
         plan.append(("Hermes agent", fetch_agent))
     if args.memory:
@@ -263,6 +268,27 @@ def fetch_whisper(st: Status, name: str) -> None:
         path = download_model(name, cache_dir=str(root))
     finally:
         stop.set()
+    st.progress(str(path), 1.0)
+
+
+def _ggml_name(choice: str | None, cuda: bool) -> str:
+    from ..dictation.ggml_models import native_model_name
+
+    if not choice or choice == "none":
+        return ""
+    return native_model_name(choice, cuda) or ""
+
+
+def fetch_ggml(st: Status, name: str) -> None:
+    """The native engine's GGML model and the Silero VAD model, next to faster-whisper's models, SHA-256 pinned."""
+    from ..core.paths import Paths
+    from ..dictation import ggml_models
+
+    root = ggml_models.models_root(Paths.default().ensure().cache)
+    model = ggml_models.MODELS[name]
+    st.progress(f"~{model.size // 1_000_000} MB → {root}")
+    ggml_models.fetch(ggml_models.VAD, root)
+    path = ggml_models.fetch(model, root, lambda f: st.progress(fraction=f))
     st.progress(str(path), 1.0)
 
 
@@ -483,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("fetch")
     f.add_argument("--status", help="key=value progress file that Setup polls")
     f.add_argument("--whisper", default="")
+    f.add_argument("--ggml", default="", help="native engine model: auto, tiny, small, large-v3-turbo[-q5_0]")
     f.add_argument("--cuda", choices=["on", "off"], default="off")
     f.add_argument("--agent", action="store_true", help="install Hermes (native) or build the images (docker)")
     f.add_argument("--memory", action="store_true", help="install the local deep-memory server (Hindsight)")

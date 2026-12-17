@@ -993,3 +993,66 @@ def test_update_texts_exist_in_every_language():
     assert len(keys) > 25
     for key in keys:
         assert all(STRINGS[key].get(lang) for lang in ("uz", "en", "ru")), key
+
+
+# --- native engine box (Dictation page) ---
+
+class _FakeNative:
+    def __init__(self, enabled=False, state="off", error=""):
+        from dictator.contracts import NATIVE_CAPABILITIES, NativeHelperStatus
+
+        self.sw = {"enabled": enabled, "capabilities": {c: "auto" for c in NATIVE_CAPABILITIES}}
+        self.st = NativeHelperStatus(state=state, error=error)
+        self.calls = []
+
+    def status(self):
+        return self.st
+
+    def switches(self):
+        return self.sw
+
+    def configure(self, *, enabled=None, **modes):
+        self.calls.append((enabled, modes))
+        if enabled is not None:
+            self.sw["enabled"] = enabled
+        self.sw["capabilities"].update(modes)
+
+    def retry(self):
+        self.calls.append("retry")
+
+    def on(self, event, fn):
+        return lambda: None
+
+
+def test_native_box_shows_state_and_retry_only_when_failed(harness, bridge):
+    from dictator.app.pages.native_engine import NativeEngineBox
+
+    helper = _FakeNative(enabled=True, state="failed", error="exited 5 times")
+    box = NativeEngineBox(harness, bridge, helper)
+    assert "exited 5 times" in box.status.text()
+    assert not box.retry_btn.isHidden()
+    helper.st = type(helper.st)(state="ready", version="0.1.0")
+    box.show_status(helper.st)
+    assert box.retry_btn.isHidden()
+    assert "v0.1.0" in box.status.text()
+
+
+def test_native_box_modes_follow_the_switch_and_hide_in_a_fold(harness, bridge):
+    from dictator.app.pages.native_engine import NativeEngineBox
+
+    box = NativeEngineBox(harness, bridge, _FakeNative(enabled=False))
+    assert box.advanced.isHidden()
+    box.fold.setChecked(True)
+    assert not box.advanced.isHidden()
+    assert not any(c.isEnabled() for c in box.modes.values())
+    assert set(box.modes) == {"hook", "audio", "whisper", "paste", "input", "uia"}
+
+
+def test_native_strings_exist_in_every_language():
+    from dictator.app import i18n
+    from dictator.contracts import NATIVE_CAPABILITIES
+
+    keys = [k for k in i18n.STRINGS if k.startswith("native.")]
+    assert {f"native.cap.{c}" for c in NATIVE_CAPABILITIES} <= set(keys)
+    for k in keys:
+        assert set(i18n.STRINGS[k]) == {"uz", "en", "ru"}, k

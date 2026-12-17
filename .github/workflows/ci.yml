@@ -41,10 +41,161 @@ jobs:
       - name: Tests
         run: uv run --frozen pytest -q
 
+  installer:
+    # The setup as a release builds it: the wheel plus the helper that the `native` job built (MSVC), so a pull
+    # request shows a setup that cannot be compiled before a tag does.
+    needs: native
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dictator-native
+          path: native/target/release
+
       - name: Install Inno Setup 6.7.3
         shell: pwsh
         run: ./installer/get-innosetup.ps1
 
-      - name: Compile the installer
+      - name: Compile the installer (with the helper)
         shell: pwsh
-        run: ./installer/build.ps1
+        run: ./installer/build.ps1 -RequireNative
+
+      - name: The installed helper would start (its first line is the hello event)
+        shell: pwsh
+        run: |
+          $hello = "" | & native/target/release/dictator-native.exe 2>$null | Select-Object -First 1
+          if ("$hello" -notmatch '"event":"hello"') { throw "dictator-native.exe printed no hello: $hello" }
+
+  native:
+    # The Rust helper dictator-native.exe (docs/NATIVE_HELPER.md). Builds with MSVC here; the static CRT comes
+    # from native/.cargo/config.toml.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain (pinned in native/rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        env:
+          DICTATOR_NATIVE_TEST_LOG: "1"     # a Whisper test that times out shows the helper's log
+        run: cargo test --locked
+
+      - name: Release build
+        run: cargo build --locked --release
+
+      - name: The release exe needs no C runtime DLL
+        run: cargo test --locked --release --test runtime_deps
+
+      - name: Whisper as it ships (the release exe transcribes the fixture)
+        env:
+          DICTATOR_NATIVE_TEST_LOG: "1"
+        run: cargo test --locked --release --test whisper
+
+      # The cmake crate rewrites CMake's per-configuration flags on MSVC and once left whisper.cpp without /O2
+      # (native/.cargo/config.toml): the shipped build must be optimized and on the static C runtime.
+      - name: whisper.cpp is compiled optimized, with the static runtime
+        shell: pwsh
+        run: |
+          $cache = Get-ChildItem target/release -Recurse -Filter CMakeCache.txt |
+            Where-Object { $_.FullName -match 'whisper-rs-sys' -and $_.FullName -notmatch 'CMakeScratch|shaders' } |
+            Select-Object -First 1
+          if (-not $cache) { throw 'no CMakeCache.txt of whisper-rs-sys under target/release' }
+          Select-String -Path $cache.FullName -Pattern '^CMAKE_C(XX)?_FLAGS(_RELEASE)?:', '^CMAKE_MSVC_RUNTIME_LIBRARY', '^CMAKE_GENERATOR:', '^GGML_(NATIVE|AVX2)' |
+            ForEach-Object { $_.Line }
+          $project = Get-ChildItem $cache.DirectoryName -Recurse -Filter ggml-cpu.vcxproj | Select-Object -First 1
+          if (-not $project) { throw 'no ggml-cpu.vcxproj (is the generator still Visual Studio?)' }
+          $release = [regex]::Match((Get-Content $project.FullName -Raw),
+            "(?s)<ItemDefinitionGroup Condition=""'\$\(Configuration\)\|\$\(Platform\)'=='Release\|x64'"">.*?</ItemDefinitionGroup>").Value
+          foreach ($wanted in '<Optimization>MaxSpeed</Optimization>', '<RuntimeLibrary>MultiThreaded</RuntimeLibrary>',
+                              '<EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>') {
+            if (-not $release.Contains($wanted)) { throw "the Release build of ggml-cpu lacks $wanted" }
+            Write-Host "ok: $wanted"
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dictator-native
+          path: native/target/release/dictator-native.exe
+          if-no-files-found: error
+
+  native-audit:
+    # RustSec advisories for the helper's locked dependencies (docs/NATIVE_HELPER.md, "Build and ship"). Only
+    # Cargo.lock is read, so a Linux runner does it quickly; a known vulnerability fails the job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: Audit native/Cargo.lock
+        run: cargo audit --file native/Cargo.lock
+
+  native-gpu:
+    # The Vulkan build of the helper (cargo feature gpu-vulkan: whisper.cpp on the GPU, docs/NATIVE_HELPER.md
+    # "Whisper on the GPU"). Built and unit-tested here; the runners have no GPU, so the GPU path itself is tested
+    # on a developer PC (tests/whisper.rs runs on the GPU when there is one). vulkan-1.dll is delay-loaded on MSVC
+    # (build.rs), so this exe still starts on a PC without a Vulkan driver and only Whisper says `unavailable`.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      # A short build folder: MSBuild's file tracker cannot write past 260 characters, and whisper.cpp's shader
+      # generator is a CMake project inside a project inside cargo's build folder.
+      CARGO_TARGET_DIR: C:\t
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The action puts VULKAN_SDK into the job's environment itself (its step output of that name is empty).
+      - name: Vulkan SDK 1.4.335.0 (its glslc compiles whisper.cpp 1.8.3's shaders; newer SPIR-V tools refuse some)
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
+        with:
+          vulkan_version: 1.4.335.0
+          cache: true
+
+      - name: Rust toolchain (pinned in native/rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Clippy (gpu-vulkan)
+        run: cargo clippy --locked --all-targets --features gpu-vulkan -- -D warnings
+
+      - name: Unit tests (gpu-vulkan)
+        run: cargo test --locked --features gpu-vulkan --lib
+
+      - name: Release build (gpu-vulkan)
+        run: cargo build --locked --release --features gpu-vulkan
+
+      - name: The release exe needs no C runtime DLL
+        run: cargo test --locked --release --features gpu-vulkan --test runtime_deps
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dictator-native-gpu-vulkan
+          path: C:\t\release\dictator-native.exe
+          if-no-files-found: error

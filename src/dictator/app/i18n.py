@@ -369,6 +369,9 @@ STRINGS.update({
     "dict.engine.whisper": {"uz": "Whisper (shu kompyuterda)", "en": "Whisper (on this PC)",
                             "ru": "Whisper (на этом ПК)"},
     "dict.engine.external": {"uz": "Tashqi xizmat", "en": "External service", "ru": "Внешний сервис"},
+    "dict.engine.native": {"uz": "Whisper.cpp (shu kompyuterda, ichki yordamchi)",
+                           "en": "Whisper.cpp (on this PC, native helper)",
+                           "ru": "Whisper.cpp (на этом ПК, встроенный помощник)"},
     "dict.model": {"uz": "Model hajmi", "en": "Model size", "ru": "Размер модели"},
     "dict.model.auto": {"uz": "Avtomatik (GPU'da katta, CPU'da small)",
                         "en": "Automatic (large on GPU, small on CPU)",
@@ -1567,6 +1570,49 @@ STRINGS.update({
     "skills.kind.context": {"uz": "rejim", "en": "mode", "ru": "режим"},
     "skills.kind.mcp": {"uz": "MCP", "en": "MCP", "ru": "MCP"},
     "skills.kind.hook": {"uz": "hook", "en": "hook", "ru": "хук"},
+})
+
+STRINGS.update({
+    "native.title": {"uz": "Tezkor dvigatel", "en": "Native engine", "ru": "Быстрый движок"},
+    "native.hint": {
+        "uz": "Qisqartma, mikrofon, joylashtirish va oynalarni boshqarish tez ishlashi uchun Dictator alohida "
+              "tezkor yordamchi dastur (dictator-native.exe) ishlatadi. U buzilsa, odatdagi usulga o'tiladi.",
+        "en": "For fast shortcuts, microphone, pasting and window control Dictator can use a separate fast helper "
+              "program (dictator-native.exe). If it breaks, the usual way takes over.",
+        "ru": "Для быстрых горячих клавиш, микрофона, вставки и управления окнами Dictator может использовать "
+              "отдельную быструю программу-помощник (dictator-native.exe). Если она сломается, включится обычный "
+              "способ."},
+    "native.enabled": {"uz": "Tezkor dvigatelni yoqish", "en": "Use the native engine",
+                       "ru": "Использовать быстрый движок"},
+    "native.retry": {"uz": "Qayta urinish", "en": "Retry", "ru": "Повторить"},
+    "native.error": {"uz": "Oxirgi xato", "en": "Last error", "ru": "Последняя ошибка"},
+    "native.advanced": {"uz": "Qo'shimcha", "en": "Advanced", "ru": "Дополнительно"},
+    "native.advanced.hint": {
+        "uz": "Avtomatik: tezkor dvigatel tayyor bo'lsa ishlatiladi. Yoqilgan: har doim. O'chirilgan: odatdagi usul.",
+        "en": "Automatic: used when the helper is ready. On: always when it can run. Off: the usual way.",
+        "ru": "Автоматически: используется, когда помощник готов. Вкл: всегда, когда он может работать. "
+              "Выкл: обычный способ."},
+    "native.state.disabled": {"uz": "O'chirilgan", "en": "Off", "ru": "Выключен"},
+    "native.state.off": {"uz": "To'xtatilgan", "en": "Stopped", "ru": "Остановлен"},
+    "native.state.starting": {"uz": "Ishga tushmoqda…", "en": "Starting…", "ru": "Запускается…"},
+    "native.state.ready": {"uz": "Tayyor", "en": "Ready", "ru": "Готов"},
+    "native.state.restarting": {"uz": "Qayta ishga tushmoqda…", "en": "Restarting…", "ru": "Перезапускается…"},
+    "native.state.failed": {"uz": "Ishlamadi — odatdagi usul ishlatilmoqda",
+                            "en": "Failed — the usual way is used",
+                            "ru": "Сбой — используется обычный способ"},
+    "native.mode.auto": {"uz": "Avtomatik", "en": "Automatic", "ru": "Автоматически"},
+    "native.mode.on": {"uz": "Yoqilgan", "en": "On", "ru": "Вкл"},
+    "native.mode.off": {"uz": "O'chirilgan", "en": "Off", "ru": "Выкл"},
+    "native.cap.hook": {"uz": "Qisqartma tutqichi (klaviatura)", "en": "Shortcut hook (keyboard)",
+                        "ru": "Перехват горячих клавиш"},
+    "native.cap.audio": {"uz": "Mikrofon", "en": "Microphone", "ru": "Микрофон"},
+    "native.cap.whisper": {"uz": "Nutqni matnga aylantirish", "en": "Speech recognition",
+                           "ru": "Распознавание речи"},
+    "native.cap.paste": {"uz": "Matnni joylashtirish", "en": "Pasting text", "ru": "Вставка текста"},
+    "native.cap.input": {"uz": "Klaviatura va sichqoncha yuborish", "en": "Sending keys and mouse",
+                         "ru": "Отправка клавиш и мыши"},
+    "native.cap.uia": {"uz": "Oynalarni ko'rish va boshqarish", "en": "Reading and driving windows",
+                       "ru": "Чтение и управление окнами"},
 })
 
 _lang = "uz"

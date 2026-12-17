@@ -309,6 +309,34 @@ claude mcp add dictator -- dictator mcp</pre></article>
   <p class="small-note" data-i="sk.note">Skill packs work in the default full-control mode; the isolated Docker mode doesn’t use them yet.</p>
 </section>
 
+<!-- ================= SPEED ================= -->
+<section class="section wrap" id="speed">
+  <p class="eyebrow" data-i="sp.eyebrow">Speed</p>
+  <h2 class="h2" data-i="sp.h">Less waiting between you and the result.</h2>
+  <p class="lead" data-i="sp.lead">An agent that works in apps spends nearly all its time asking the model what to do next, not doing it. In our own log, minimizing, maximizing and moving one Notepad window took 25 model requests and about 70 seconds, while the actions themselves took under a second. Version 0.7.0 cuts those round trips, and a new native engine does the time-critical work.</p>
+  <div class="grid3">
+    <article class="box"><span class="ico c-blue"><svg class="icon"><use href="#i-list"/></svg></span>
+      <h3 data-i="sp.f1.t">Many steps in one call</h3>
+      <p data-i="sp.f1.p">The agent sends up to 12 actions at once: open the menu, click, type, press Enter. They run in order and stop at the first one that fails.</p></article>
+    <article class="box"><span class="ico c-cyan"><svg class="icon"><use href="#i-cursor"/></svg></span>
+      <h3 data-i="sp.f2.t">Buttons by their name</h3>
+      <p data-i="sp.f2.p">It clicks “Save” by its name instead of reading the whole window first. If two controls match, it stops instead of guessing.</p></article>
+    <article class="box"><span class="ico c-green"><svg class="icon"><use href="#i-check"/></svg></span>
+      <h3 data-i="sp.f3.t">Answers that say what changed</h3>
+      <p data-i="sp.f3.p">Each action reports the window’s new state, a dialog that opened and the control’s state, so the agent doesn’t look again to check.</p></article>
+    <article class="box"><span class="ico c-violet"><svg class="icon"><use href="#i-search"/></svg></span>
+      <h3 data-i="sp.f4.t">No search before every task</h3>
+      <p data-i="sp.f4.p">The agent knows its Windows tools from the start and calls them directly: two or three requests fewer on every message.</p></article>
+    <article class="box"><span class="ico c-orange"><svg class="icon"><use href="#i-chip"/></svg></span>
+      <h3 data-i="sp.f5.t">A native engine in Rust</h3>
+      <p data-i="sp.f5.p">A small separate program handles the dictation shortcut, the microphone, pasting and UI Automation. It answers a key press in 2–7 microseconds and reads a large window about 1.5 times faster (73 → 48 ms). Off by default: <b>Settings → Dictation → Native engine</b>.</p></article>
+    <article class="box"><span class="ico c-red"><svg class="icon"><use href="#i-shield"/></svg></span>
+      <h3 data-i="sp.f6.t">Your rules on every step</h3>
+      <p data-i="sp.f6.p">Faster doesn’t mean looser: every step passes the same Allow / Ask / Never rule and the same approval as a single action.</p></article>
+  </div>
+  <p class="small-note" data-i="sp.note">The numbers come from our own test PC. How long a task takes still depends mostly on how fast your model answers.</p>
+</section>
+
 <!-- ================= ABOUT ================= -->
 <section class="section wrap" id="about">
   <p class="eyebrow" data-i="about.eyebrow">What is Dictator</p>
@@ -539,7 +567,7 @@ claude mcp add dictator -- dictator mcp</pre></article>
 <!-- ================= INSTALL ================= -->
 <section class="section wrap" id="install">
   <p class="eyebrow" data-i="inst.eyebrow">Install</p>
-  <h2 class="h2" data-i="inst.h">A 4 MB setup that brings everything else.</h2>
+  <h2 class="h2" data-i="inst.h">A 6 MB setup that brings everything else.</h2>
   <p class="lead" data-i="inst.lead">Download <code>Dictator-Setup.exe</code> from GitHub and run it. It speaks Uzbek, English and Russian and asks only a few questions:</p>
   <div class="install">
     <div class="box">

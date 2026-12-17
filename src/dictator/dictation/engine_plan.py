@@ -5,6 +5,11 @@ Windows engine kinds:
   i.e. it may fall back once to an external engine).
 - "external": any other `contracts.Transcriber` registered in `harness.transcribers` (e.g. Whisper in the
   agent container, a cloud engine). No further fallback, like Whisper-in-VM upstream.
+- "native": Whisper (whisper.cpp) in the native helper, dictator-native.exe (whisper_native.py). Its recognizer
+  falls back to faster-whisper by itself for any transcription the helper cannot do, so the plan treats it like
+  "whisper". Chosen explicitly, or by "automatic" when the benchmark stored for this PC and these settings shows it
+  at least as accurate and faster (`prefer_native`, engine_bench.py) and it can run now; else "automatic" is
+  faster-whisper, as before.
 """
 from __future__ import annotations
 
@@ -13,8 +18,9 @@ from dataclasses import dataclass, field
 from . import l10n
 from .text import clean
 
-ENGINE_KINDS = ("whisper", "external")
-ENGINE_CHOICES = ("automatic", "whisper", "external")
+ENGINE_KINDS = ("whisper", "external", "native")
+ENGINE_CHOICES = ("automatic", "whisper", "external", "native")
+LOCAL_KINDS = ("whisper", "native")       # Whisper on this PC: may fall back once to "external"
 
 
 def is_live(kind: str) -> bool:
@@ -117,7 +123,13 @@ class EnginePlan:
 
     @staticmethod
     def choose(choice: str, *, whisper_ready: bool, whisper_reason: str | None = None,
-               external: bool = False, languages: tuple[str, ...] = ()) -> EnginePlan:
+               external: bool = False, languages: tuple[str, ...] = (), native_ready: bool = False,
+               prefer_native: bool = False) -> EnginePlan:
+        if choice == "native":
+            # Ready when the helper can run it or faster-whisper can stand in for it.
+            if native_ready or whisper_ready:
+                return EnginePlan(choice, "native", languages=languages)
+            return EnginePlan(choice, unavailable_reason=whisper_reason or EnginePlan.WHISPER_UNAVAILABLE)
         if choice == "whisper":
             if whisper_ready:
                 return EnginePlan(choice, "whisper", languages=languages)
@@ -126,6 +138,8 @@ class EnginePlan:
             if external:
                 return EnginePlan(choice, "external", languages=languages)
             return EnginePlan(choice, unavailable_reason=EnginePlan.EXTERNAL_UNAVAILABLE)
+        if prefer_native and native_ready:
+            return EnginePlan("automatic", "native", "external" if external else None, languages=languages)
         if whisper_ready:
             return EnginePlan("automatic", "whisper", "external" if external else None, languages=languages)
         if external:
@@ -172,7 +186,7 @@ class Fallback:
     def backup(engine: str, plan: EnginePlan, retried: bool) -> str | None:
         if retried or plan.fallback is None or plan.fallback == engine:
             return None
-        return plan.fallback if engine == "whisper" and plan.fallback == "external" else None
+        return plan.fallback if engine in LOCAL_KINDS and plan.fallback == "external" else None
 
     @staticmethod
     def _empty(backup: str | None, loudest: float, voiced: float | None, plan: EnginePlan) -> FallbackDecision:

@@ -51,6 +51,18 @@ jobs:
           uv run --frozen ruff check src tests scripts
           uv run --frozen pytest -q
 
+      - name: Rust toolchain (pinned in native/rust-toolchain.toml)
+        shell: pwsh
+        working-directory: native
+        run: rustup toolchain install
+
+      - name: Build the native helper (dictator-native.exe, CPU build)
+        shell: pwsh
+        working-directory: native
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release --test runtime_deps    # no C runtime DLL needed on a clean PC
+
       - name: Install Inno Setup 6.7.3
         shell: pwsh
         run: ./installer/get-innosetup.ps1
@@ -59,6 +71,7 @@ jobs:
         shell: pwsh
         env:
           SIGNTOOL: ${{ secrets.SIGNTOOL }}     # optional code signing, see installer/build.ps1
+          DICTATOR_REQUIRE_NATIVE: "1"          # a release never ships without the helper by accident
         run: ./installer/build.ps1
 
       - name: Upload the unsigned installer for SignPath
@@ -124,6 +137,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the installed runtime does not import' }
           & "$dir\bin\agent-harness.cmd" --help | Select-Object -First 2
           if ($LASTEXITCODE -ne 0) { throw 'agent-harness does not run' }
+          # the native helper is installed and starts on a clean PC: its first line is the hello event
+          if (-not (Test-Path "$dir\bin\dictator-native.exe")) { throw 'dictator-native.exe was not installed' }
+          $hello = "" | & "$dir\bin\dictator-native.exe" 2>$null | Select-Object -First 1
+          if ("$hello" -notmatch '"event":"hello"') { throw "dictator-native.exe printed no hello: $hello" }
 
           # What the in-app updater runs: Setup in update mode waits for the old app's process, leaves the data
           # folders as they were, and starts the app again when it's done. $data (the /DATADIR= folder) must stay

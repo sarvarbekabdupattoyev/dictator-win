@@ -123,13 +123,15 @@ def _choose_language(model, audio: np.ndarray, languages: list[str]) -> str | No
 def decode(data: bytes) -> np.ndarray:
     """Any audio (WAV, OGG/Opus voice notes, MP3, M4A...) to 16 kHz mono float32. PCM WAV is read directly;
     everything else goes through PyAV (faster-whisper's own decode_audio breaks with newer PyAV releases)."""
+    import wave
+
     from .audio_core import read_wav, resample
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         try:
             samples, rate = read_wav(data)
             return resample(samples, rate)
-        except (ValueError, EOFError):
-            pass                      # e.g. WAV with a compressed codec: let PyAV handle it
+        except (ValueError, EOFError, wave.Error):
+            pass                      # e.g. a float or compressed WAV (`wave` reads PCM only): PyAV handles it
     import av
     chunks = []
     with av.open(io.BytesIO(data)) as container:

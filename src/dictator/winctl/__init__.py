@@ -81,8 +81,12 @@ def install(harness: Harness) -> WinCtl:
     broker = ScriptBroker(permissions=store.load, backend=WindowsScriptBackend(confirm), confirm=confirm, log=log)
     powershell = PowerShellTool(permissions=store.load, confirm=confirm, log=log)
     if sys.platform == "win32":
-        from .uia import UIADriver
-        driver: Any = UIADriver()
+        from .uia import set_native_source
+        from .uia_native import NativeUIADriver
+        # the helper answers every command but `launch` when its `uia` switch allows; Python's UIADriver is the
+        # fallback. Helper snapshots hold their own refs, which the helper's act commands use (native_refs).
+        driver: Any = NativeUIADriver(lambda: harness.components.get("native"), native_refs=True)
+        set_native_source(lambda: harness.components.get("native"))
     else:
         driver = _UnavailableDriver()
     desktop = DesktopControl(driver=driver, permissions=store.load, confirm=confirm, log=log, remember=gate.remember)

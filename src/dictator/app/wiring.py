@@ -17,6 +17,7 @@ AREAS = [
     ("dictator.tools", "tools"),
     ("dictator.telegram", "telegram"),
     ("dictator.telegram.bot", "bot"),
+    ("dictator.native", "native"),        # before winctl and dictation: they ask it use(...)
     ("dictator.winctl", "winctl"),
     ("dictator.dictation", "dictation"),
     ("dictator.packs", "packs"),

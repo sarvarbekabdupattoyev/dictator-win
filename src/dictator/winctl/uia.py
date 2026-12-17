@@ -25,10 +25,14 @@ from pathlib import Path
 from typing import Any
 
 from .desktop import DesktopError, Parsed, Target, launch_refusal
+from .settle import WindowState
 from .winutil import process_elevated, process_path
 
 VERSION = "1.0"
 MAX_SNAPSHOTS = 6
+# `find` keeps its matches in a table of its own kind, so lookups (a batch's elements named by --name, wait's
+# probes) never push out the snapshot whose refs the model is working with.
+MAX_LOOKUPS = 16
 SCREENSHOT_DIR = "Dictator-screenshots"
 _ELEMENT_GONE = -2147220991   # UIA_E_ELEMENTNOTAVAILABLE
 # dwExtraInfo of every key the agent sends ("AGENT"). Dictation's hook (dictation/win/api.py AGENT_MARKER, same
@@ -44,6 +48,10 @@ FRONT_CHANGED = "the window in front changed, so the rest of the keys weren't se
 CT_MENUBAR, CT_MENU, CT_COMBOBOX, CT_WINDOW = 50010, 50009, 50003, 50032
 
 _SKIP_CLASSES = {"Progman", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "WorkerW"}
+# Windows that come and go by themselves and say nothing about what an action did (window_states).
+_NOISE_CLASSES = {"tooltips_class32", "IME", "MSCTFIME UI", "SysShadow", "Default IME"}
+# wait --app ... looks again quickly at first (a dialog is usually there within 100 ms), then at the old pace.
+WAIT_POLLS = (0.05, 0.1, 0.1, 0.25)
 
 
 def _short(text: Any, limit: int = 160) -> str:
@@ -57,6 +65,7 @@ class UIADriver:
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="winctl-uia",
                                                                initializer=self._init_thread)
         self._snapshots: OrderedDict[str, dict[int, Any]] = OrderedDict()
+        self._lookups: set[str] = set()         # the ids in _snapshots that `find` made
         self._descriptions: dict[str, str] = {}
         self.screenshot_dir = screenshot_dir or Path(tempfile.gettempdir()) / SCREENSHOT_DIR
         self._pin: Target | None = None      # the target of the command run() is executing (driver thread only)
@@ -147,6 +156,41 @@ class UIADriver:
             if os.path.basename(process_path(pid)).lower() == exe:
                 return True
         return False
+
+    def window_states(self, target: Target) -> dict[int, WindowState] | None:
+        """The top-level windows of the target's programs as they are now, owned dialogs and menus included, so an
+        action's answer can say what it changed (settle.describe). None when the target names no window."""
+        if not target.hwnds and not target.pids:
+            return None
+        import win32gui  # type: ignore[import-not-found]
+        import win32process  # type: ignore[import-not-found]
+        pinned, pids = set(target.hwnds), set(target.pids)
+        foreground = win32gui.GetForegroundWindow()
+        found: dict[int, WindowState] = {}
+
+        def visit(hwnd: int, _: Any) -> bool:
+            try:
+                if not win32gui.IsWindowVisible(hwnd):
+                    return True
+                if hwnd not in pinned and win32process.GetWindowThreadProcessId(hwnd)[1] not in pids:
+                    return True
+                cls = win32gui.GetClassName(hwnd)
+                left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                if hwnd not in pinned and (cls in _NOISE_CLASSES or right <= left or bottom <= top
+                                           or self._cloaked(hwnd)):
+                    return True
+                if win32gui.IsIconic(hwnd):
+                    state = "minimized"
+                else:
+                    state = "maximized" if win32gui.GetWindowPlacement(hwnd)[1] == 3 else "normal"
+                found[hwnd] = WindowState(win32gui.GetWindowText(hwnd), state,
+                                          (left, top, right - left, bottom - top), hwnd == foreground, cls)
+            except Exception:  # noqa: BLE001 - a window that closed while being read is simply not there
+                pass
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        return found
 
     def _match(self, app: str) -> list[dict[str, Any]]:
         key = app.strip().lower()
@@ -249,13 +293,21 @@ class UIADriver:
         import uiautomation as auto
         return auto.Control.CreateControlFromElement(self._element(ref))
 
-    def _new_snapshot(self) -> tuple[str, dict[int, Any]]:
+    def _new_snapshot(self, lookup: bool = False) -> tuple[str, dict[int, Any]]:
         sid = "s" + secrets.token_hex(4)
         table: dict[int, Any] = {}
         self._snapshots[sid] = table
-        while len(self._snapshots) > MAX_SNAPSHOTS:
-            self._snapshots.popitem(last=False)
+        if lookup:
+            self._lookups.add(sid)
+        limit = MAX_LOOKUPS if lookup else MAX_SNAPSHOTS
+        same_kind = [s for s in self._snapshots if (s in self._lookups) == lookup]
+        for old in same_kind[:max(0, len(same_kind) - limit)]:
+            self._drop_snapshot(old)
         return sid, table
+
+    def _drop_snapshot(self, sid: str) -> None:
+        self._snapshots.pop(sid, None)
+        self._lookups.discard(sid)
 
     # ------------------------------------------------------------------ target
     def target(self, command: str, parsed: Parsed) -> Target | None:
@@ -452,11 +504,13 @@ class UIADriver:
     def _cmd_snapshot(self, parsed: Parsed, stdin: str | None) -> dict[str, Any]:
         interactive = bool(parsed.get("interactive"))
         compact = bool(parsed.get("compact"))
+        visible = bool(parsed.get("visible"))      # leave out what is scrolled off screen: fewer lines to read
         max_depth = parsed.int("max_depth", 12, 1, 40)
         limit = parsed.int("limit", 400, 1, 3000)
         sid, table = self._new_snapshot()
         lines: list[str] = []
         count = 0
+        hidden = 0
         truncated = False
         cr = self._cache_request()
         windows_out = []
@@ -471,6 +525,9 @@ class UIADriver:
                 el, depth = stack.pop()
                 info = _info(el)
                 shown = not interactive or info["interactive"]
+                if shown and visible and "offscreen" in info["states"]:
+                    shown = False
+                    hidden += 1
                 if shown:
                     if count >= limit:
                         truncated = True
@@ -481,11 +538,14 @@ class UIADriver:
                 if depth + 1 < max_depth:
                     kids = _children(el)
                     for kid in reversed(kids):
-                        stack.append((kid, depth + 1 if shown or not interactive else depth))
+                        stack.append((kid, depth + 1 if shown or not (interactive or visible) else depth))
             if truncated:
                 break
         tree = "\n".join(lines)
-        return {"snapshot": sid, "windows": windows_out, "elements": count, "truncated": truncated, "tree": tree}
+        out = {"snapshot": sid, "windows": windows_out, "elements": count, "truncated": truncated, "tree": tree}
+        if visible:
+            out["offscreen_left_out"] = hidden      # scroll, or snapshot without --visible, to reach them
+        return out
 
     def _cmd_find(self, parsed: Parsed, stdin: str | None) -> dict[str, Any]:
         name = str(parsed.get("name") or "").lower()
@@ -495,10 +555,11 @@ class UIADriver:
         if not (name or role or aid or text):
             raise DesktopError("find needs --name, --role, --id or --text")
         limit = 1 if parsed.get("first") else parsed.int("limit", 50, 1, 500)
-        sid, table = self._new_snapshot()
         cr = self._cache_request()
+        roots = list(self._roots(parsed))       # before the table: a window that isn't there must not cost a lookup
+        sid, table = self._new_snapshot(lookup=True)
         matches = []
-        for root, _ in self._roots(parsed):
+        for root, _ in roots:
             stack = [root.BuildUpdatedCache(cr)]
             while stack and len(matches) < limit:
                 el = stack.pop()
@@ -595,10 +656,13 @@ class UIADriver:
         deadline = time.monotonic() + timeout
         probe = Parsed(flags={k: v for k, v in parsed.flags.items() if k in ("app", "window", "name", "role", "id",
                                                                                "text")} | {"first": True})
+        looks = 0
         while True:
             try:
                 if probe.get("name") or probe.get("role") or probe.get("id") or probe.get("text"):
-                    found = bool(self._cmd_find(probe, None)["matches"])
+                    look = self._cmd_find(probe, None)
+                    self._drop_snapshot(look["snapshot"])     # nobody is given this probe's ref
+                    found = bool(look["matches"])
                 else:
                     found = bool(self._target_windows(probe))
             except DesktopError:
@@ -607,7 +671,8 @@ class UIADriver:
                 return {"met": True, "waited_ms": int((timeout - max(0.0, deadline - time.monotonic())) * 1000)}
             if time.monotonic() >= deadline:
                 raise DesktopError("the condition wasn't met in time", retry="safe")
-            time.sleep(0.25)
+            time.sleep(WAIT_POLLS[min(looks, len(WAIT_POLLS) - 1)])
+            looks += 1
 
     def _cmd_screenshot(self, parsed: Parsed, stdin: str | None) -> dict[str, Any]:
         from .capture import capture_window
@@ -955,7 +1020,7 @@ class UIADriver:
         deadline = time.monotonic() + 8
         new: list[dict[str, Any]] = []
         while time.monotonic() < deadline and not new:
-            time.sleep(0.3)
+            time.sleep(0.1)
             new = [w for w in self.windows() if w["hwnd"] not in before]
         return {"launched": names[0] if names else target, "path": target,
                 "new_windows": [{"hwnd": hex(w["hwnd"]), "app": w["app"], "exe": w["exe"],
@@ -1313,8 +1378,52 @@ def _key(vk: int = 0, scan: int = 0, flags: int = 0) -> _INPUT:
                                                        dwExtraInfo=AGENT_INPUT_MARKER)))
 
 
+# The native helper (dictator.native) sends keys instead when the "input" switch allows it. winctl/__init__ gives us
+# a function returning the helper (or None); we ask `use("input")` on every call, and never import dictator.native.
+_native_source: Callable[[], Any] | None = None
+_NATIVE_FALLBACK = frozenset({"not_running", "busy", "unavailable", "unknown_method"})
+
+
+def set_native_source(source: Callable[[], Any] | None) -> None:
+    global _native_source
+    _native_source = source
+
+
+def _native_helper() -> Any | None:
+    source = _native_source
+    try:
+        helper = source() if source is not None else None
+        return helper if helper is not None and helper.use("input") else None
+    except Exception:  # noqa: BLE001 - a broken helper means "use the Python code"
+        return None
+
+
+def _native_call(helper: Any, method: str, params: dict[str, Any], timeout: float) -> bool:
+    """True when the helper did it; False when it could not take the call (nothing was sent: do it in Python);
+    DesktopError for every other failure (the keys may have been sent, so never send them again)."""
+    from ..contracts import NativeError
+    try:
+        helper.call(method, params, timeout=timeout)
+        return True
+    except NativeError as e:
+        if e.code in _NATIVE_FALLBACK:
+            return False
+        if e.code == "locked":
+            raise DesktopError(LOCKED_KEYBOARD, retry="safe") from e
+        if e.code == "denied":
+            raise DesktopError("Windows blocked the key input (a higher-privilege window may be in front)",
+                               retry="safe") from e
+        raise DesktopError(f"the key input did not complete ({e.code})") from e
+
+
 def send_chord(chord: str, guard: Callable[[], None] | None = None) -> None:
-    codes = parse_chord(chord)
+    codes = parse_chord(chord)       # the policy check stays here, in Python, before anything is sent
+    helper = _native_helper()
+    if helper is not None:
+        if guard is not None:
+            guard()
+        if _native_call(helper, "input.chord", {"chord": chord, "source": "agent"}, 3.0):
+            return
     keyup = 0x0002
     _send([_key(vk=c) for c in codes] + [_key(vk=c, flags=keyup) for c in reversed(codes)], guard)
 
@@ -1339,6 +1448,36 @@ def text_batches(text: str, limit: int = SEND_BATCH) -> list[list[_INPUT]]:
     return [b for b in batches if b]
 
 
+def text_pieces(text: str, limit: int = SEND_BATCH) -> list[str]:
+    """`text` cut where `text_batches` cuts it: pieces of at most `limit` key events that never split a character."""
+    pieces: list[str] = []
+    current: list[str] = []
+    events = 0
+    for ch in text.replace("\r\n", "\n"):
+        size = 2 if ch == "\n" else 2 * (len(ch.encode("utf-16-le")) // 2)
+        if current and events + size > limit:
+            pieces.append("".join(current))
+            current, events = [], 0
+        current.append(ch)
+        events += size
+    if current:
+        pieces.append("".join(current))
+    return pieces
+
+
 def send_text(text: str, guard: Callable[[], None] | None = None) -> None:
+    helper = _native_helper()
+    if helper is not None:
+        sent_any = False
+        for piece in text_pieces(text):
+            if guard is not None:
+                guard()         # before every batch: focus moving away stops the typing
+            if not _native_call(helper, "input.text", {"text": piece, "source": "agent"}, 5.0):
+                break
+            sent_any = True
+        else:
+            return
+        if sent_any:
+            raise DesktopError("the key input stopped halfway (the native helper went away)")
     for batch in text_batches(text):
         _send(batch, guard)         # the guard runs before every batch: focus moving away stops the typing

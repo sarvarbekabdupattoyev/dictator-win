@@ -8,6 +8,7 @@
 - [Oʻzbekcha](https://diktator.uz/uz/): O‘rnatish, imkoniyatlar va xotira grafi.
 - [Русский](https://diktator.uz/ru/): Установка, возможности и граф памяти.
 - [Windows and Docker modes](https://diktator.uz/#features): Native execution gives Hermes the Windows user's access to the terminal and files. Isolated execution runs Hermes in Docker Desktop with a separate workspace and configurable networking.
+- [Speed](https://diktator.uz/#speed): Since 0.7.0 the agent does a whole Windows task in one tool call (up to 12 steps, stopping at the first failure), finds controls by name and reads what changed from the action's answer. An optional native engine written in Rust handles the dictation shortcut, the microphone and UI Automation; it is off by default.
 - [Deep Memory](https://diktator.uz/#memory): When enabled, Hindsight extracts facts from eligible agent conversations and stores them in the local memory database. If a cloud model is configured, fact extraction can send conversation excerpts to that provider. The graph connects notes, pages, tags and Deep Memory findings.
 - [Installation](https://diktator.uz/#install): Windows 10 (1809+) or Windows 11, 64-bit.
 

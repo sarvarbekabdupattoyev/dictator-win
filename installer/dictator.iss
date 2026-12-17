@@ -1,6 +1,7 @@
 ; Dictator for Windows - Setup (Inno Setup 6.7+)
 ;
-; Built by installer/build.ps1, which defines AppVersion, WheelFile and WheelDir (and optionally RepoUrl).
+; Built by installer/build.ps1, which defines AppVersion, WheelFile and WheelDir (and optionally RepoUrl and
+; NativeExe, the path of the Rust helper dictator-native.exe: it is installed to {app}\bin when given).
 ; The setup is small: it carries the Dictator wheel and the lock file, and downloads the rest from official sources:
 ;   - uv (astral-sh/uv GitHub release, SHA-256 pinned below), which then installs
 ;   - Python 3.12 (python-build-standalone, hashes pinned inside uv) and every library at the exact versions and
@@ -148,6 +149,11 @@ Source: "..\README.md"; DestDir: "{app}\lib"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\dictator.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "bin\*.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
+#ifdef NativeExe
+; The native helper (docs/NATIVE_HELPER.md): found by dictator.native.locate at {app}\bin\dictator-native.exe,
+; removed with {app}\bin on uninstall and replaced by every update (the app, and with it the helper, has exited).
+Source: "{#NativeExe}"; DestDir: "{app}\bin"; Flags: ignoreversion
+#endif
 ; uv and Python are downloaded in [Code] (CurStepChanged ssInstall) and refused unless their SHA-256 matches.
 
 [Dirs]
