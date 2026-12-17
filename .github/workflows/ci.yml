@@ -103,37 +103,35 @@ jobs:
         run: cargo test --locked
 
       - name: Release build
-        if: ${{ !cancelled() }}
         run: cargo build --locked --release
 
       - name: The release exe needs no C runtime DLL
-        if: ${{ !cancelled() }}
         run: cargo test --locked --release --test runtime_deps
 
       - name: Whisper as it ships (the release exe transcribes the fixture)
-        if: ${{ !cancelled() }}
         env:
           DICTATOR_NATIVE_TEST_LOG: "1"
         run: cargo test --locked --release --test whisper
 
-      - name: How whisper.cpp was compiled (runtime library, optimization)
-        if: ${{ !cancelled() }}
+      # The cmake crate rewrites CMake's per-configuration flags on MSVC and once left whisper.cpp without /O2
+      # (native/.cargo/config.toml): the shipped build must be optimized and on the static C runtime.
+      - name: whisper.cpp is compiled optimized, with the static runtime
         shell: pwsh
         run: |
-          $builds = Get-ChildItem target -Recurse -Filter CMakeCache.txt |
-            Where-Object { $_.FullName -match 'whisper-rs-sys' -and $_.FullName -notmatch 'CMakeScratch|shaders' }
-          if (-not $builds) { throw 'no CMakeCache.txt of whisper-rs-sys under target' }
-          foreach ($cache in $builds) {
-            Write-Host "--- $($cache.FullName)"
-            Select-String -Path $cache.FullName -Pattern '^CMAKE_C(XX)?_FLAGS(_RELEASE|_RELWITHDEBINFO)?:', '^CMAKE_BUILD_TYPE', '^CMAKE_MSVC_RUNTIME_LIBRARY', '^CMAKE_GENERATOR:', '^GGML_(NATIVE|AVX2|OPENMP)' |
-              ForEach-Object { $_.Line }
-            # what the compiler was really given for the CPU backend, per configuration
-            $project = Get-ChildItem $cache.DirectoryName -Recurse -Filter ggml-cpu.vcxproj | Select-Object -First 1
-            if ($project) {
-              Write-Host "--- $($project.Name)"
-              Select-String -Path $project.FullName -Pattern '<ItemDefinitionGroup', '<Optimization>', '<RuntimeLibrary>', '<InlineFunctionExpansion>', '<EnableEnhancedInstructionSet>', '<AdditionalOptions>' |
-                ForEach-Object { $_.Line.Trim() } | Select-Object -First 40
-            }
+          $cache = Get-ChildItem target/release -Recurse -Filter CMakeCache.txt |
+            Where-Object { $_.FullName -match 'whisper-rs-sys' -and $_.FullName -notmatch 'CMakeScratch|shaders' } |
+            Select-Object -First 1
+          if (-not $cache) { throw 'no CMakeCache.txt of whisper-rs-sys under target/release' }
+          Select-String -Path $cache.FullName -Pattern '^CMAKE_C(XX)?_FLAGS(_RELEASE)?:', '^CMAKE_MSVC_RUNTIME_LIBRARY', '^CMAKE_GENERATOR:', '^GGML_(NATIVE|AVX2)' |
+            ForEach-Object { $_.Line }
+          $project = Get-ChildItem $cache.DirectoryName -Recurse -Filter ggml-cpu.vcxproj | Select-Object -First 1
+          if (-not $project) { throw 'no ggml-cpu.vcxproj (is the generator still Visual Studio?)' }
+          $release = [regex]::Match((Get-Content $project.FullName -Raw),
+            "(?s)<ItemDefinitionGroup Condition=""'\$\(Configuration\)\|\$\(Platform\)'=='Release\|x64'"">.*?</ItemDefinitionGroup>").Value
+          foreach ($wanted in '<Optimization>MaxSpeed</Optimization>', '<RuntimeLibrary>MultiThreaded</RuntimeLibrary>',
+                              '<EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>') {
+            if (-not $release.Contains($wanted)) { throw "the Release build of ggml-cpu lacks $wanted" }
+            Write-Host "ok: $wanted"
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

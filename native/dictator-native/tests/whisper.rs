@@ -193,8 +193,13 @@ fn model((file, repo, sha): (&str, &str, &str)) -> Option<PathBuf> {
     Some(path)
 }
 
-fn models() -> Option<(PathBuf, PathBuf)> {
-    let found = model(TINY).zip(model(VAD));
+/// The test models, and the turn to use them: a test that loads a model runs alone. whisper.cpp's worker threads
+/// spin while they wait, so three helpers with four threads each on a four-core machine (a CI runner) take 25 s
+/// and more to load the tiny model instead of under one, and the tests time out.
+fn models() -> Option<(PathBuf, PathBuf, std::sync::MutexGuard<'static, ()>)> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = model(TINY).zip(model(VAD)).map(|(tiny, vad)| (tiny, vad, alone));
     if found.is_none() {
         eprintln!("skipped: the Whisper test models could not be downloaded (offline?)");
     }
@@ -319,7 +324,7 @@ fn runs_on_the_gpu_when_the_build_and_the_pc_have_one() {
         gpus[0]["description"].as_str().is_some_and(|d| !d.is_empty()),
         "{devices}"
     );
-    let Some((tiny, vad)) = models() else { return };
+    let Some((tiny, vad, _alone)) = models() else { return };
     let loaded = helper.ok(
         "whisper.load",
         &json!({"model_path": tiny, "vad_model_path": vad, "threads": 4, "device": "auto"}),
@@ -368,7 +373,7 @@ fn without_a_model_transcriptions_are_unavailable_and_a_missing_model_fails_to_l
 
 #[test]
 fn transcribes_the_fixture_with_the_language_rules() {
-    let Some((tiny, vad)) = models() else { return };
+    let Some((tiny, vad, _alone)) = models() else { return };
     let mut helper = Helper::start();
     let loaded = load(&mut helper, &tiny, &vad);
     assert_eq!(loaded["already_loaded"], false);
@@ -452,7 +457,7 @@ fn transcribes_the_fixture_with_the_language_rules() {
 
 #[test]
 fn a_final_supersedes_previews_and_cancel_aborts() {
-    let Some((tiny, vad)) = models() else { return };
+    let Some((tiny, vad, _alone)) = models() else { return };
     let mut helper = Helper::start();
     load(&mut helper, &tiny, &vad);
     let wav = FIXTURE.replace('/', "\\");
@@ -503,7 +508,7 @@ fn a_final_supersedes_previews_and_cancel_aborts() {
 
 #[test]
 fn at_most_eight_jobs_wait() {
-    let Some((tiny, vad)) = models() else { return };
+    let Some((tiny, vad, _alone)) = models() else { return };
     let mut helper = Helper::start();
     load(&mut helper, &tiny, &vad);
     let wav = FIXTURE.replace('/', "\\");
