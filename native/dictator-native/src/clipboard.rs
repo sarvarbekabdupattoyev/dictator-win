@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
-    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
@@ -370,6 +370,8 @@ enum Job {
         responder: Responder,
     },
     Text(Responder),
+    /// Runs on the clipboard thread (with its owner window) for the desktop tools' `clipboard-*` commands.
+    Call(Box<dyn FnOnce(HWND) + Send>),
 }
 
 struct Handle {
@@ -514,7 +516,77 @@ fn run_job(window: HWND, store: &mut Store, job: Job) {
             responder.ok(json!({"released": store.remove(handle)}));
         }
         Job::Text(responder) => responder.reply(read_text(window).map(|text| json!({"text": text}))),
+        Job::Call(work) => work(window),
     }
+}
+
+/// What `clipboard-get` finds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// Marked private by the app that copied it (a password manager): never read.
+    Concealed,
+    NoText,
+    Text(String),
+}
+
+/// Runs `work` on the clipboard thread and waits for its result.
+fn on_thread<T: Send + 'static>(work: impl FnOnce(HWND) -> T + Send + 'static) -> Result<T, MethodError> {
+    let (tx, rx) = mpsc::channel();
+    let h = handle()?;
+    let job = Job::Call(Box::new(move |window| {
+        let _ = tx.send(work(window));
+    }));
+    h.jobs
+        .send(job)
+        .map_err(|_| MethodError::new(ErrorCode::Unavailable, "the clipboard thread has stopped"))?;
+    // SAFETY: waking a thread of our own process that runs a message loop.
+    unsafe { PostThreadMessageW(h.thread_id, WM_APP, WPARAM(0), LPARAM(0)) }
+        .map_err(|e| log::warn!("cannot wake the clipboard thread: {e}"))
+        .ok();
+    rx.recv_timeout(Duration::from_secs(10))
+        .map_err(|_| MethodError::new(ErrorCode::Timeout, "the clipboard did not answer"))
+}
+
+/// `clipboard-get`: the text, unless the clipboard is marked private (`CONCEALED_FORMAT` or the older
+/// `Clipboard Viewer Ignore`).
+pub fn read_for_agent() -> Result<Contents, MethodError> {
+    on_thread(|window| {
+        let _open = Open::new(window)?;
+        // SAFETY: the clipboard is open.
+        let concealed = [CONCEALED_FORMAT, "Clipboard Viewer Ignore"]
+            .iter()
+            .any(|name| unsafe { IsClipboardFormatAvailable(registered(name)) }.is_ok());
+        if concealed {
+            return Ok(Contents::Concealed);
+        }
+        // SAFETY: the clipboard is open.
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            return Ok(Contents::NoText);
+        }
+        // SAFETY: the clipboard is open.
+        let Ok(handle) = (unsafe { GetClipboardData(CF_UNICODETEXT) }) else {
+            return Ok(Contents::NoText);
+        };
+        let data = global_bytes(handle).unwrap_or_default();
+        let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+        Ok(Contents::Text(String::from_utf16_lossy(&units[..end])))
+    })?
+}
+
+/// `clipboard-set`: replaces the clipboard with `text` (history and cloud sync as the user has them).
+pub fn set_for_agent(text: &str) -> Result<(), MethodError> {
+    let text = text.to_owned();
+    on_thread(move |window| write_text(window, &text, false).map(|_| ()))?
+}
+
+/// `clipboard-clear`.
+pub fn clear_for_agent() -> Result<(), MethodError> {
+    on_thread(|window| {
+        let _open = Open::new(window)?;
+        // SAFETY: the clipboard is open.
+        unsafe { EmptyClipboard() }.map_err(|e| MethodError::new(ErrorCode::Internal, format!("EmptyClipboard: {e}")))
+    })?
 }
 
 // ---- protocol --------------------------------------------------------------------------------------------------
@@ -583,13 +655,12 @@ pub fn register(registry: &mut Registry) {
 
 /// Hands a job to the clipboard thread; when that is not possible the job's responder answers the error.
 fn dispatch(job: Job) {
-    if let Err(e) = submit_or_return(job) {
-        let (responder, error) = e;
+    if let Err((Some(responder), error)) = submit_or_return(job) {
         responder.err(error);
     }
 }
 
-fn submit_or_return(job: Job) -> Result<(), (Responder, MethodError)> {
+fn submit_or_return(job: Job) -> Result<(), (Option<Responder>, MethodError)> {
     let h = match handle() {
         Ok(h) => h,
         Err(e) => return Err((responder_of(job), e)),
@@ -612,10 +683,13 @@ fn submit_or_return(job: Job) -> Result<(), (Responder, MethodError)> {
     }
 }
 
-fn responder_of(job: Job) -> Responder {
+fn responder_of(job: Job) -> Option<Responder> {
     match job {
-        Job::Capture(r) | Job::Text(r) => r,
-        Job::Write { responder, .. } | Job::Restore { responder, .. } | Job::Release { responder, .. } => responder,
+        Job::Capture(r) | Job::Text(r) => Some(r),
+        Job::Write { responder, .. } | Job::Restore { responder, .. } | Job::Release { responder, .. } => {
+            Some(responder)
+        }
+        Job::Call(_) => None,
     }
 }
 

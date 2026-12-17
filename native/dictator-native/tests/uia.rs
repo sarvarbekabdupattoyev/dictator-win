@@ -172,10 +172,42 @@ fn a_command_failure_is_an_ok_response_with_an_error_body() {
 }
 
 #[test]
+fn act_commands_fail_like_the_python_driver_before_touching_anything() {
+    let mut helper = Helper::start();
+    let message = |helper: &mut Helper, params: serde_json::Value| {
+        helper.ok("uia.run", &params)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(message(&mut helper, json!({"command": "click"})).contains("pass a ref"));
+    assert!(
+        message(
+            &mut helper,
+            json!({"command": "click", "positional": ["@s12345678:e1"]})
+        )
+        .contains("old snapshot")
+    );
+    assert!(message(&mut helper, json!({"command": "list-notifications"})).contains("only packaged apps"));
+    assert_eq!(
+        message(
+            &mut helper,
+            json!({"command": "open-system-surface", "flags": {"surface": "nope"}})
+        ),
+        "--surface must be taskbar or tray"
+    );
+    assert_eq!(
+        message(&mut helper, json!({"command": "close-app"})),
+        "close-app needs --app or --window"
+    );
+    assert!(message(&mut helper, json!({"command": "press", "positional": ["ctrl+s", "x"]})).contains("one key chord"));
+}
+
+#[test]
 fn broken_requests_are_refused() {
     let mut helper = Helper::start();
     assert_eq!(
-        helper.error_code("uia.run", &json!({"command": "click"})),
+        helper.error_code("uia.run", &json!({"command": "launch", "positional": ["notepad"]})),
         "bad_request"
     );
     assert_eq!(

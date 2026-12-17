@@ -262,8 +262,231 @@ def test_a_pinned_window_that_is_gone_is_refused(drivers, helper):
     assert "changed while the action waited" in answer["error"]["message"] and answer["error"]["retry"] == "safe"
 
 
-def test_act_commands_are_not_in_this_build(helper):
+def test_launch_is_not_a_helper_command(helper):
     from dictator.contracts import NativeError
     with pytest.raises(NativeError) as e:
-        helper.call("uia.run", {"command": "click", "positional": ["@s12345678:e1"]})
+        helper.call("uia.run", {"command": "launch", "positional": ["notepad"]})
     assert e.value.code == "bad_request"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# ACT commands (T08): the same command through both drivers on the test-owned window, same answer, same end state.
+# ---------------------------------------------------------------------------------------------------------------
+
+def ref_of(driver, title, name, role=None):
+    args = ["--app", title, "--name", name, "--first"] + (["--role", role] if role else [])
+    return run(driver, "find", *args)["matches"][0]["ref"]
+
+
+def both(drivers, title, name, command, *args, role=None, stdin=None):
+    """`command` on the element named `name` through each driver: (python answer, native answer)."""
+    from dictator.winctl.desktop import DesktopError, parse_args
+    out = []
+    for driver in drivers:
+        ref = ref_of(driver, title, name, role)
+        parsed = parse_args([ref, *args])
+
+        async def go(driver=driver, parsed=parsed):
+            pinned = await driver.submit(lambda: driver.target(command, parsed))
+            return await driver.submit(lambda: driver.run(command, parsed, stdin, pinned))
+        try:
+            out.append(asyncio.run(go()))
+        except DesktopError as e:
+            out.append({"error": str(e), "retry": e.retry})
+    return out
+
+
+def prop(driver, title, name, key, role=None):
+    return run(driver, "get", ref_of(driver, title, name, role), key)[key]
+
+
+def test_set_value_clear_and_type_via_the_value_pattern(drivers, title):
+    py, native = drivers
+    a, b = both(drivers, title, "Name field", "set-value", stdin="alpha")
+    assert norm(a) == norm(b) and b["set"] is True and b["chars"] == 5
+    assert prop(py, title, "Name field", "value") == prop(native, title, "Name field", "value") == "alpha"
+    a, b = both(drivers, title, "Name field", "type", stdin=" beta")
+    assert norm(a) == norm(b) and b["via"] == "value"
+    assert prop(native, title, "Name field", "value") == "alpha beta beta"
+    a, b = both(drivers, title, "Name field", "clear")
+    assert norm(a) == norm(b)
+    assert prop(native, title, "Name field", "value") in ("", None)
+
+
+def test_set_value_in_a_range_and_its_errors(drivers, title):
+    py, native = drivers
+    a, b = both(drivers, title, "Level", "set-value", "40")
+    assert norm(a) == norm(b) and b["set"] is True
+    a, b = both(drivers, title, "Level", "set-value", "abc")
+    assert norm(a) == norm(b)       # whichever pattern Qt exposes for a slider, the two drivers answer alike
+    a, b = both(drivers, title, "Parity label", "set-value", "x")
+    assert a == b and "no editable value" in b["error"]
+
+
+def test_click_and_its_errors(drivers, title):
+    a, b = both(drivers, title, "Press me", "click")
+    assert norm(a) == norm(b) and b["clicked"] is True
+    a, b = both(drivers, title, "Off", "click")
+    assert a == b == {"error": "that element is disabled", "retry": "safe"}
+    a, b = both(drivers, title, "Parity label", "click")
+    assert norm(a) == norm(b)       # Qt gives even a label a default action
+
+
+def test_check_uncheck_toggle(drivers, title):
+    py, native = drivers
+    for command, expect in (("uncheck", False), ("uncheck", False), ("check", True)):
+        a, b = both(drivers, title, "Check me", command)
+        assert a["checked"] is b["checked"] is expect
+    a, b = both(drivers, title, "Check me", "toggle")        # each flips it: the second undoes the first
+    assert a["checked"] is False and b["checked"] is True
+    a, b = both(drivers, title, "Press me", "toggle")
+    assert a == b and "isn't a checkbox" in b["error"]
+
+
+def test_select_expand_collapse_in_a_combo(drivers, title):
+    py, native = drivers
+    a, b = both(drivers, title, "Choice", "select", "Beta")
+    assert norm(a) == norm(b) and b["selected"] == "Beta"
+    a, b = both(drivers, title, "Choice", "select", "Gamma")
+    assert norm(a) == norm(b)
+    assert prop(py, title, "Choice", "value") == prop(native, title, "Choice", "value")
+    a, b = both(drivers, title, "Choice", "select", "Nope")
+    assert a == b == {"error": "no item named Nope in that list", "retry": "safe"}
+    a, b = both(drivers, title, "Choice", "expand")
+    assert norm(a) == norm(b) and b["expanded"] is True
+    a, b = both(drivers, title, "Choice", "collapse")
+    assert norm(a) == norm(b) and b["expanded"] is False
+    a, b = both(drivers, title, "Press me", "expand")
+    assert a == b and "can't expand" in b["error"]
+    a, b = both(drivers, title, "Press me", "select")
+    assert a == b and "can't be selected" in b["error"]
+
+
+def test_scroll_and_scroll_to(drivers, title):
+    py, native = drivers
+    a, b = both(drivers, title, "Items", "scroll", "down", "--amount", "2")
+    if "error" in a:                # Qt exposes no ScrollPattern for its list on some builds: same refusal then
+        assert a == b == {"error": "nothing scrollable there", "retry": "no"}
+    else:
+        assert (a["scrolled"], a["amount"]) == (b["scrolled"], b["amount"]) == ("down", 2)
+    a, b = both(drivers, title, "Items", "scroll", "sideways")
+    assert a == b == {"error": "scroll direction is up, down, left or right", "retry": "no"}
+    a, b = both(drivers, title, "Items", "scroll", "up", "--amount", "99")
+    assert a == b == {"error": "--amount must be from 1 to 50", "retry": "no"}
+    a, b = both(drivers, title, "Press me", "scroll-to")
+    assert a == b == {"error": "that element can't scroll itself into view", "retry": "no"}
+
+
+def test_focus_and_the_missing_ref(drivers, title):
+    a, b = both(drivers, title, "Name field", "focus")
+    assert norm(a) == norm(b) and b["focused"] is True
+    py, native = drivers
+    assert try_run(py, "click") == try_run(native, "click")
+
+
+def test_window_commands(drivers, title):
+    py, native = drivers
+    start = run(native, "list-windows", "--app", title)["windows"][0]
+    for command in ("minimize", "restore", "maximize", "restore"):
+        a, b = run(py, command, "--app", title), run(native, command, "--app", title)
+        assert a == b
+        time.sleep(0.4)
+    a, b = run(py, "move-window", "--app", title, "--x", "120", "--y", "130"), \
+        run(native, "move-window", "--app", title, "--x", "121", "--y", "131")
+    assert a["rect"][:2] == [120, 130] and b["rect"][:2] == [121, 131] and a["hwnd"] == b["hwnd"]
+    a, b = run(py, "resize-window", "--app", title, "--width", "420", "--height", "500"), \
+        run(native, "resize-window", "--app", title, "--width", "430", "--height", "510")
+    assert a["rect"][2:] == [420, 500] and b["rect"][2:] == [430, 510]
+    now = run(native, "list-windows", "--app", title)["windows"][0]
+    assert now["hwnd"] == start["hwnd"]
+    assert try_run(py, "resize-window", "--app", title, "--width", "5") == \
+        try_run(native, "resize-window", "--app", title, "--width", "5")
+    assert try_run(py, "close-app") == try_run(native, "close-app") == {
+        "error": "close-app needs --app or --window", "retry": "no"}
+    assert try_run(py, "minimize", "--app", "no-such-app-xyz") == try_run(native, "minimize", "--app", "no-such-app-xyz")
+
+
+def test_clipboard_through_both_drivers(drivers):
+    py, native = drivers
+    import win32clipboard
+    win32clipboard.OpenClipboard()
+    try:
+        before = win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT) \
+            if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT) else None
+    finally:
+        win32clipboard.CloseClipboard()
+    try:
+        from dictator.winctl.desktop import parse_args
+
+        def with_stdin(driver, command, text):
+            parsed = parse_args([])
+            return asyncio.run(_run_stdin(driver, command, parsed, text))
+        text = "line one\nzażółć 😀"
+        a, b = with_stdin(py, "clipboard-set", text), with_stdin(native, "clipboard-set", text)
+        assert a == b == {"set": True, "chars": len(text)}
+        assert run(py, "clipboard-get") == run(native, "clipboard-get") == {"text": text, "chars": len(text)}
+        with_stdin(py, "clipboard-set", "from python")
+        assert run(native, "clipboard-get")["text"] == "from python"
+        assert run(py, "clipboard-clear") == run(native, "clipboard-clear") == {"cleared": True}
+        assert run(py, "clipboard-get") == run(native, "clipboard-get")
+        assert run(native, "clipboard-get")["text"] is None
+    finally:
+        if before is not None:
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, before)
+            finally:
+                win32clipboard.CloseClipboard()
+
+
+async def _run_stdin(driver, command, parsed, text):
+    pinned = await driver.submit(lambda: driver.target(command, parsed))
+    return await driver.submit(lambda: driver.run(command, parsed, text, pinned))
+
+
+@pytest.mark.parametrize("command", ["list-notifications", "dismiss-notification", "dismiss-all-notifications",
+                                     "notification-action"])
+def test_notifications_say_the_same_thing(drivers, command):
+    py, native = drivers
+    assert try_run(py, command) == try_run(native, command)
+
+
+def test_open_system_surface(drivers):
+    py, native = drivers
+    for surface in ("taskbar", "tray"):
+        a, b = try_run(py, "open-system-surface", "--surface", surface), \
+            try_run(native, "open-system-surface", "--surface", surface)
+        assert ("error" in a) == ("error" in b)
+        if "error" not in a:
+            assert set(a) == set(b) and a["elements"] > 0 and b["elements"] > 0
+    assert try_run(py, "open-system-surface", "--surface", "x") == \
+        try_run(native, "open-system-surface", "--surface", "x")
+
+
+def test_a_native_ref_cannot_be_used_by_python_and_works_in_the_helper(drivers, title):
+    from dictator.winctl.desktop import DesktopError, parse_args
+    py, native = drivers
+    ref = ref_of(native, title, "Press me")
+    assert run(native, "click", ref)["clicked"] is True
+    with pytest.raises(DesktopError):
+        asyncio.run(_run_stdin(py, "click", parse_args([ref]), None))
+
+
+def test_typing_with_keys_into_a_password_field_of_the_test_window(drivers, title):
+    """The only keyboard test: it focuses its own window and types a short text into its own password field."""
+    py, native = drivers
+    from dictator.winctl.winutil import session_locked
+    if session_locked():
+        pytest.skip("the PC is locked")
+    for driver in (py, native):
+        a = try_run(driver, "set-value", ref_of(driver, title, "Secret field"), "x")
+        assert "set" in a or "error" in a
+    ref = ref_of(native, title, "Secret field")
+    result = try_run(native, "type", ref, "k")
+    if "error" in result:
+        assert "front" in result["error"] or "foreground" in result["error"] or "click the window" in result["error"]
+        pytest.skip("Windows did not let the test window take the foreground: " + result["error"])
+    assert result["via"] == "keyboard" and result["typed"] == 1 and result["input"] == "keyboard"
+    pr = try_run(native, "press", ref_of(native, title, "Name field"), "f13")
+    assert "pressed" in pr or "error" in pr

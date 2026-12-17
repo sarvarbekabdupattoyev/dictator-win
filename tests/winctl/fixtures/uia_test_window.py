@@ -9,7 +9,19 @@ import sys
 import threading
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QLineEdit, QMainWindow, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 def main() -> None:
@@ -30,12 +42,23 @@ def main() -> None:
     check.setChecked(True)
     off = QPushButton("Off")
     off.setEnabled(False)
-    for w in (label, field, secret, button, check, off):
+    combo = QComboBox()
+    combo.addItems(["Alpha", "Beta", "Gamma"])
+    combo.setAccessibleName("Choice")
+    items = QListWidget()
+    items.addItems([f"Item {i}" for i in range(60)])
+    items.setAccessibleName("Items")
+    items.setMaximumHeight(90)
+    slider = QSlider()
+    slider.setOrientation(slider.orientation().Horizontal)
+    slider.setRange(0, 100)
+    slider.setAccessibleName("Level")
+    for w in (label, field, secret, button, check, off, combo, items, slider):
         layout.addWidget(w)
     window.setCentralWidget(box)
     menu = window.menuBar().addMenu("File")
     menu.addAction("Open")
-    window.resize(360, 320)
+    window.resize(360, 520)
     window.show()
     done = threading.Event()
 

@@ -1,15 +1,17 @@
-"""The read side of desktop control through dictator-native.exe (docs/NATIVE_HELPER.md, `uia` namespace).
+"""Desktop control through dictator-native.exe (docs/NATIVE_HELPER.md, `uia` namespace).
 
-`NativeUIADriver` is the `UIADriver` with the observe commands answered by the helper: window and app lists,
-displays, status, `list-surfaces`, `wait`, `screenshot`, and, once `native_refs` is on, `snapshot`, `find`, `get`
-and `is` too. Everything else (the ACT commands, until T08 moves them) is the Python `UIADriver`, so the two never
-disagree about what a command does, and any helper trouble falls back to the Python code for that one command (the
-observe commands change nothing, so asking twice is safe).
+`NativeUIADriver` is the `UIADriver` with the commands answered by the helper: the observe commands (window and app
+lists, displays, status, `list-surfaces`, `wait`, `screenshot`, and, once `native_refs` is on, `snapshot`, `find`,
+`get`, `is`) and the ACT commands (click, type, set-value, select, toggle, expand, scroll, press, window commands,
+clipboard, open-system-surface...). `launch` stays the Python `UIADriver`'s: it is path policy plus `ShellExecute`,
+and its approval is keyed on the path Python resolved. The Python code is also the fallback for one command when the
+helper cannot take it. Observe commands change nothing, so any helper trouble there falls back; an ACT command falls
+back only when the helper says it did not start (`not_running`, `busy`, `unavailable`, `unknown_method`), never after
+a timeout or an internal error, because the action may already have happened.
 
 Refs: a ref names an element held by whoever made the snapshot. A helper snapshot's elements live in the helper, so
-Python's ACT commands cannot use them; `native_refs` therefore stays off until the helper also acts (T08). While it
-is off, `snapshot` and `find` are the Python ones and their refs work with every command; `get`, `is` and
-`screenshot` go to the helper only for refs the helper made.
+a command that takes a ref goes to the helper only when every ref is the helper's, and to Python only when every
+ref is Python's. With `native_refs` off, `snapshot` and `find` are the Python ones, so all refs stay Python's.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from typing import Any
 
 from ..contracts import NativeError
 from .desktop import DesktopError, Parsed, Target
-from .uia import MAX_SNAPSHOTS, UIADriver
+from .uia import MAX_SNAPSHOTS, UIADriver, parse_chord
 from .winutil import process_elevated, process_path
 
 # Observe commands that never produce or take a ref: always the helper's when it can be used.
@@ -29,6 +31,15 @@ ALWAYS_NATIVE = frozenset({"list-apps", "list-windows", "list-displays", "status
                            "list-surfaces", "wait"})
 REF_PRODUCERS = frozenset({"snapshot", "find"})
 REF_USERS = frozenset({"get", "is", "screenshot"})
+# ACT commands the helper runs (every ACT command except `launch`).
+NATIVE_ACT = frozenset({
+    "click", "type", "set-value", "clear", "focus", "select", "toggle", "check", "uncheck", "expand", "collapse",
+    "scroll", "scroll-to", "press", "right-click", "close-app", "focus-window", "resize-window", "move-window",
+    "minimize", "maximize", "restore", "clipboard-get", "clipboard-set", "clipboard-clear", "list-notifications",
+    "dismiss-notification", "dismiss-all-notifications", "notification-action", "open-system-surface"})
+# They send keys with SendInput, which the user can switch off (`use("input")`) separately.
+KEYBOARD_ACT = frozenset({"type", "press", "right-click"})
+NOT_STARTED = frozenset({"not_running", "busy", "unavailable", "unknown_method"})
 CALL_TIMEOUT = 95.0           # the helper stops a command at 85 s itself; Python's own limit is 90 s
 QUICK_TIMEOUT = 10.0
 _REF = re.compile(r"@(s[a-z0-9]{6,12}):e\d{1,6}$")
@@ -42,10 +53,14 @@ class NativeUIADriver(UIADriver):
         self._native_sids: OrderedDict[str, None] = OrderedDict()   # snapshots the helper holds (mirrors its table)
 
     # ------------------------------------------------------------------ helper access
-    def _helper(self) -> Any | None:
+    def _helper(self, command: str = "") -> Any | None:
         try:
             helper = self._source()
-            return helper if helper is not None and helper.use("uia") else None
+            if helper is None or not helper.use("uia"):
+                return None
+            if command in KEYBOARD_ACT and not helper.use("input"):
+                return None
+            return helper
         except Exception:  # noqa: BLE001 - never let the optional helper break desktop control
             return None
 
@@ -122,6 +137,8 @@ class NativeUIADriver(UIADriver):
         if command in ALWAYS_NATIVE:
             return True
         refs = list(parsed.refs)
+        if command in NATIVE_ACT:
+            return all(self._is_native_ref(r) for r in refs)
         if parsed.get("root"):
             refs.append(str(parsed.get("root")))
         if command in REF_PRODUCERS:
@@ -133,20 +150,30 @@ class NativeUIADriver(UIADriver):
         return False
 
     def run(self, command: str, parsed: Parsed, stdin: str | None, target: Target | None = None) -> dict[str, Any]:
-        if not self._goes_native(command, parsed) or self._helper() is None:
+        if not self._goes_native(command, parsed) or self._helper(command) is None:
             return super().run(command, parsed, stdin, target)
+        if command == "press":
+            keys = [p for p in parsed.positional if not p.startswith("@")]
+            if len(keys) == 1:
+                parse_chord(keys[0])     # the key policy and its messages stay Python's, checked before anything moves
         params: dict[str, Any] = {
             "command": command, "positional": list(parsed.positional), "flags": dict(parsed.flags),
             "screenshot_dir": str(self.screenshot_dir), "timeout_ms": 85_000,
         }
+        if stdin is not None:
+            params["stdin"] = stdin
         if target is not None and target.hwnds and command != "wait":     # wait looks for windows coming and going
             params["target"] = {"hwnds": list(target.hwnds), "owners": list(target.owners)}
-        helper = self._helper()
+        helper = self._helper(command)
+        acting = command in NATIVE_ACT
         try:
             answer = helper.call("uia.run", params, timeout=CALL_TIMEOUT)
         except NativeError as e:
             if e.code == "timeout":
-                raise DesktopError(f"{command} didn't finish in time", retry="safe") from None
+                raise DesktopError(f"{command} didn't finish in time", retry="safe" if not acting else "no") from None
+            if acting and e.code not in NOT_STARTED:
+                # the action may have started (keys sent, a value set): never do it twice
+                raise DesktopError(f"{command} did not complete ({e.code})") from None
             return super().run(command, parsed, stdin, target)        # nothing was changed: ask Python instead
         data = _unwrap(answer)
         if command in REF_PRODUCERS and isinstance(data, dict) and data.get("snapshot"):

@@ -24,7 +24,7 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetT
 use crate::dispatch::{Registry, Responder};
 use crate::protocol::{ErrorCode, MethodError, parse_params};
 
-use commands::{Clock, Fail, Parsed, Pin, State};
+use commands::{ACT_COMMANDS, Clock, Fail, Parsed, Pin, State};
 
 /// `desktop.OBSERVE_COMMANDS`.
 pub const OBSERVE_COMMANDS: [&str; 13] = [
@@ -242,11 +242,11 @@ pub fn register(registry: &mut Registry) {
             Ok(p) => p,
             Err(e) => return responder.err(e),
         };
-        if !OBSERVE_COMMANDS.contains(&p.command.as_str()) {
+        if !OBSERVE_COMMANDS.contains(&p.command.as_str()) && !ACT_COMMANDS.contains(&p.command.as_str()) {
             return responder.err(MethodError::new(
                 ErrorCode::BadRequest,
                 format!(
-                    "`{}` is not a command of this build (the act side comes later)",
+                    "`{}` is not a command of this helper (`launch` stays in Python)",
                     p.command
                 ),
             ));
@@ -268,10 +268,16 @@ pub fn register(registry: &mut Registry) {
                 hwnds: t.hwnds,
                 owners: t.owners,
             });
-            let _ = p.stdin; // no observe command reads stdin
             let clock = Clock::new(limit);
             Ok(
-                match state.run(&p.command, &parsed, pin.as_ref(), p.screenshot_dir.as_deref(), &clock) {
+                match state.run(
+                    &p.command,
+                    &parsed,
+                    pin.as_ref(),
+                    p.stdin.as_deref(),
+                    p.screenshot_dir.as_deref(),
+                    &clock,
+                ) {
                     Ok(data) => json!({"data": data}),
                     Err(fail) => fail_json(&fail),
                 },

@@ -17,10 +17,13 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
 use windows::core::{BSTR, Interface};
 
+mod act;
+
 use super::capture;
 use super::format::{Info, hex, line, parse_int_auto, role_name, short};
 use super::winlist::{Lister, Win, hwnd_of, is_window, process_elevated, window_pid};
 
+pub use act::COMMANDS as ACT_COMMANDS;
 pub const VERSION: &str = "1.0";
 const MAX_SNAPSHOTS: usize = 6;
 /// The tree text is cut here; Python cuts the whole answer at 60 000 characters anyway.
@@ -555,6 +558,7 @@ impl State {
         command: &str,
         parsed: &Parsed,
         pin: Option<&Pin>,
+        stdin: Option<&str>,
         screenshot_dir: Option<&str>,
         clock: &Clock,
     ) -> Res<Value> {
@@ -579,6 +583,7 @@ impl State {
             "list-surfaces" => self.list_surfaces(parsed, pin),
             "wait" => self.wait(parsed, clock),
             "screenshot" => self.screenshot(parsed, pin, screenshot_dir),
+            other if act::COMMANDS.contains(&other) => self.act(other, parsed, stdin, pin),
             other => Err(Fail::new(format!("{other} isn't available on Windows"))),
         }
     }

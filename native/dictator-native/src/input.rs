@@ -131,6 +131,44 @@ pub fn type_text(text: &str, source: Source) -> Result<(), MethodError> {
     Ok(())
 }
 
+/// Why a guarded send stopped: the caller's guard said no (nothing more was sent), or the input itself failed.
+#[derive(Debug)]
+pub enum Guarded<E> {
+    Guard(E),
+    Input(MethodError),
+}
+
+/// `press_chord` with `guard` checked right before the keys go out (the pinned window is still in front).
+pub fn press_chord_guarded<E>(
+    chord: &str,
+    source: Source,
+    guard: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<(), Guarded<E>> {
+    let codes = keys::parse_chord(chord).map_err(|m| Guarded::Input(MethodError::bad_request(m)))?;
+    ensure_unlocked().map_err(Guarded::Input)?;
+    guard().map_err(Guarded::Guard)?;
+    send_batch(&keys::chord_events(&codes), source.marker()).map_err(Guarded::Input)
+}
+
+/// `type_text` with `guard` checked before every batch: focus moving away stops the typing.
+pub fn type_text_guarded<E>(
+    text: &str,
+    source: Source,
+    guard: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<(), Guarded<E>> {
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(Guarded::Input(MethodError::bad_request(format!(
+            "text is longer than {MAX_TEXT_CHARS} characters"
+        ))));
+    }
+    ensure_unlocked().map_err(Guarded::Input)?;
+    for batch in keys::text_batches(text, source.style()) {
+        guard().map_err(Guarded::Guard)?;
+        send_batch(&batch, source.marker()).map_err(Guarded::Input)?;
+    }
+    Ok(())
+}
+
 fn key_down(vk: u16) -> bool {
     // SAFETY: no pointers; the high bit of the result is "down".
     unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }

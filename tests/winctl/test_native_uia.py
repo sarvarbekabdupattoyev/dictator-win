@@ -12,14 +12,15 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 
 
 class FakeHelper:
-    def __init__(self, answers=None, ready=True):
+    def __init__(self, answers=None, ready=True, input_on=True):
         self.answers = answers or {}
         self.ready = ready
+        self.input_on = input_on
         self.calls: list[tuple[str, dict]] = []
 
     def use(self, capability, wait=0.0):
-        assert capability == "uia"
-        return self.ready
+        assert capability in ("uia", "input")
+        return self.ready and (capability == "uia" or self.input_on)
 
     def call(self, method, params=None, timeout=5.0):
         self.calls.append((method, params or {}))
@@ -62,11 +63,77 @@ def test_observe_commands_without_refs_go_to_the_helper(make):
     assert py.ran == []
 
 
-def test_act_commands_stay_python(make):
-    helper = FakeHelper()
-    driver, py = make(helper)
-    assert run_native(driver, "click", "@s12345678:e1") == {"python": "click"}
+ACT_OK = {"uia.run": {"data": {"clicked": True}}}
+
+
+def test_act_commands_on_native_refs_go_to_the_helper(make):
+    helper = FakeHelper(ACT_OK)
+    driver, py = make(helper, native_refs=True)
+    driver._native_sids["s1234567a"] = None
+    assert run_native(driver, "click", "@s1234567a:e1") == {"clicked": True}
+    assert helper.calls[0][1]["command"] == "click" and py.ran == []
+
+
+def test_act_commands_on_python_refs_stay_python(make):
+    helper = FakeHelper(ACT_OK)
+    driver, py = make(helper, native_refs=True)
+    assert run_native(driver, "click", "@sffffffff:e1") == {"python": "click"}
     assert helper.calls == []
+
+
+@pytest.mark.parametrize("command,args", [("clipboard-get", ()), ("minimize", ("--app", "x")),
+                                          ("open-system-surface", ("--surface", "taskbar")),
+                                          ("list-notifications", ()), ("press", ("ctrl+s",))])
+def test_commands_without_refs_go_to_the_helper(make, command, args):
+    helper = FakeHelper(ACT_OK)
+    driver, py = make(helper, native_refs=True)
+    assert run_native(driver, command, *args) == {"clicked": True}
+    assert py.ran == []
+
+
+def test_launch_stays_python(make):
+    helper = FakeHelper(ACT_OK)
+    driver, py = make(helper, native_refs=True)
+    assert run_native(driver, "launch", "notepad") == {"python": "launch"}
+    assert helper.calls == []
+
+
+def test_stdin_travels_to_the_helper(make):
+    helper = FakeHelper(ACT_OK)
+    driver, _ = make(helper, native_refs=True)
+    driver._native_sids["s1234567a"] = None
+    driver.run("type", parse_args(["@s1234567a:e1"]), "some text", None)
+    assert helper.calls[0][1]["stdin"] == "some text"
+
+
+def test_keys_need_the_input_switch_too(make):
+    helper = FakeHelper(ACT_OK, input_on=False)
+    driver, py = make(helper, native_refs=True)
+    assert run_native(driver, "press", "ctrl+s") == {"python": "press"}
+    assert run_native(driver, "clipboard-get") == {"clicked": True}       # no keys: only `uia` matters
+    assert helper.calls[0][1]["command"] == "clipboard-get"
+
+
+def test_an_unsafe_chord_is_refused_in_python_before_the_helper_is_asked(make):
+    helper = FakeHelper(ACT_OK)
+    driver, _ = make(helper, native_refs=True)
+    with pytest.raises(DesktopError):
+        run_native(driver, "press", "win+r")
+    assert helper.calls == []
+
+
+@pytest.mark.parametrize("code", ["not_running", "busy", "unavailable", "unknown_method"])
+def test_an_act_command_the_helper_did_not_start_falls_back(make, code):
+    driver, py = make(FakeHelper({"uia.run": NativeError(code, "x")}), native_refs=True)
+    assert run_native(driver, "clipboard-get") == {"python": "clipboard-get"}
+
+
+@pytest.mark.parametrize("code", ["internal", "bad_request", "denied", "locked", "timeout"])
+def test_an_act_command_that_may_have_started_never_runs_twice(make, code):
+    driver, py = make(FakeHelper({"uia.run": NativeError(code, "x")}), native_refs=True)
+    with pytest.raises(DesktopError):
+        run_native(driver, "clipboard-set", "text")
+    assert py.ran == []
 
 
 def test_an_unready_helper_means_python(make):
